@@ -1,49 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import type { UserRole, UserSession } from '../types/obra.types';
 import { BUSINESS_CONSTANTS } from '../utils/businessRules';
-
-const MOCK_USERS_BY_ROLE: Record<UserRole, UserSession> = {
-  ADMINISTRADOR: {
-    id: 1,
-    nombre: 'Ana Solís',
-    correo: 'ana.solis@obra.gob.mx',
-    rol: 'ADMINISTRADOR',
-    area: 'Administración',
-    obrasAsignadas: [],
-  },
-  RESIDENTE: {
-    id: 4,
-    nombre: 'Ing. Marco Torres',
-    correo: 'marco.torres@obra.gob.mx',
-    rol: 'RESIDENTE',
-    area: 'Residencia',
-    obrasAsignadas: ['OP-2024-001'],
-  },
-  SUPERVISOR: {
-    id: 3,
-    nombre: 'Ing. Lucía Ramírez',
-    correo: 'lucia.ramirez@obra.gob.mx',
-    rol: 'SUPERVISOR',
-    area: 'Supervisión',
-    obrasAsignadas: ['OP-2024-001'],
-  },
-  SUPERINTENDENTE: {
-    id: 2,
-    nombre: 'Ing. Javier Mendoza',
-    correo: 'javier.mendoza@obra.gob.mx',
-    rol: 'SUPERINTENDENTE',
-    area: 'Constructora del Norte, S.A. de C.V.',
-    obrasAsignadas: ['OP-2024-001'],
-  },
-  DIRECTIVO: {
-    id: 6,
-    nombre: 'Ing. Carlos López',
-    correo: 'carlos.lopez@obra.gob.mx',
-    rol: 'DIRECTIVO',
-    area: 'Dirección de Obras',
-    obrasAsignadas: [],
-  },
-};
+import { apiFetch, TOKEN_STORAGE_KEY } from '../services/api';
 
 /** Apariencia y contraste son ejes independientes: 2 x 2 = 4 modos. */
 export type Appearance = 'claro' | 'oscuro';
@@ -81,6 +39,37 @@ function readInitialPrefs(): A11yPrefs {
 // de campo no se disparan mousemove/keydown al desplazarse o tocar.
 const ACTIVITY_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'scroll', 'touchstart'] as const;
 
+interface RolUsuarioResponse {
+  id_rol_usuario: number;
+  nombre: string;
+  descripcion?: string | null;
+  activo?: boolean;
+}
+
+interface MiPerfilResponse {
+  id_usuario: number;
+  id_rol_usuario?: number;
+  nombre_completo: string;
+  correo: string;
+  activo?: boolean;
+  rol?: string | RolUsuarioResponse | null;
+}
+
+interface TokenResponse {
+  access_token: string;
+  token_type: string;
+  expira_en_minutos?: number;
+  id_usuario: number;
+  nombre_completo: string;
+  correo: string;
+  rol: string;
+}
+
+function normalizeUserRole(rol: string | RolUsuarioResponse | null | undefined): UserRole {
+  const raw = typeof rol === 'string' ? rol : rol?.nombre ?? '';
+  return raw.trim().toUpperCase() as UserRole;
+}
+
 interface AuthContextType {
   user: UserSession | null;
   sessionExpired: boolean;
@@ -88,17 +77,60 @@ interface AuthContextType {
   setAppearance: (appearance: Appearance) => void;
   highContrast: boolean;
   setHighContrast: (enabled: boolean) => void;
-  loginAsRole: (role: UserRole) => void;
+  login: (correo: string, password: string) => Promise<UserRole>;
   logout: (expired?: boolean) => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<UserSession | null>(MOCK_USERS_BY_ROLE.RESIDENTE);
+  const [user, setUser] = useState<UserSession | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [prefs, setPrefs] = useState<A11yPrefs>(readInitialPrefs);
   const { appearance, highContrast } = prefs;
+
+  // Restaura la sesión si existe un token vigente en localStorage.
+  useEffect(() => {
+    const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (!token) return;
+
+    let cancelled = false;
+
+    const restoreSession = async () => {
+      try {
+        const data = await apiFetch<MiPerfilResponse>('/usuarios-accesos/mi-perfil', {
+          method: 'GET',
+        });
+        if (cancelled) return;
+
+        const rol = normalizeUserRole(data.rol);
+        if (!rol) {
+          localStorage.removeItem(TOKEN_STORAGE_KEY);
+          setUser(null);
+          return;
+        }
+
+        setUser({
+          id: data.id_usuario,
+          nombre: data.nombre_completo,
+          correo: data.correo,
+          rol,
+          area: '',
+          obrasAsignadas: [],
+        });
+      } catch {
+        if (cancelled) return;
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+        setUser(null);
+      }
+    };
+
+    void restoreSession();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Aplica las clases al <html> y persiste la preferencia.
   useEffect(() => {
@@ -114,6 +146,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const setAppearance = (next: Appearance) => setPrefs((p) => ({ ...p, appearance: next }));
   const setHighContrast = (next: boolean) => setPrefs((p) => ({ ...p, highContrast: next }));
+
+  const logout = (expired = false) => {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    setSessionExpired(expired);
+    setUser(null);
+  };
 
   useEffect(() => {
     if (!user) return;
@@ -132,14 +170,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [user]);
 
-  const loginAsRole = (role: UserRole) => {
-    setSessionExpired(false);
-    setUser(MOCK_USERS_BY_ROLE[role]);
-  };
+  const login = async (correo: string, password: string): Promise<UserRole> => {
+    const body = new URLSearchParams({
+      username: correo.trim().toLowerCase(),
+      password,
+    });
 
-  const logout = (expired = false) => {
-    setSessionExpired(expired);
-    setUser(null);
+    const data = await apiFetch<TokenResponse>('/usuarios-accesos/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body,
+    });
+
+    const rol = normalizeUserRole(data.rol);
+    localStorage.setItem(TOKEN_STORAGE_KEY, data.access_token);
+    setSessionExpired(false);
+    setUser({
+      id: data.id_usuario,
+      nombre: data.nombre_completo,
+      correo: data.correo,
+      rol,
+      area: '',
+      obrasAsignadas: [],
+    });
+
+    return rol;
   };
 
   return (
@@ -151,7 +208,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAppearance,
         highContrast,
         setHighContrast,
-        loginAsRole,
+        login,
         logout,
       }}
     >

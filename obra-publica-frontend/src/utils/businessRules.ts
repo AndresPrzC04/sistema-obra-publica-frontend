@@ -5,7 +5,7 @@ export const BUSINESS_CONSTANTS = {
   MAX_FILE_SIZE_BYTES: 10 * 1024 * 1024, // 10 MB por archivo (RNF-REN-01)
   MAX_TOTAL_BATCH_SIZE_BYTES: 60 * 1024 * 1024, // 60 MB en carga multiple (RNF-REN-01)
   MAX_BATCH_FILES: 6, // Hasta 6 documentos/evidencias simultáneas (RNF-REN-01 / RN-SUPT-05.2)
-  ALLOWED_EXTENSIONS: ['.pdf', '.jpg', '.jpeg', '.png', '.xml'],
+  ALLOWED_EXTENSIONS: ['.pdf', '.jpg', '.jpeg', '.png', '.xml', '.xlsx'],
   BLOCKED_EXTENSIONS: ['.exe', '.js', '.bat', '.sh', '.cmd', '.ps1', '.php', '.py', '.dll', '.msi'],
   MIN_FOTOS_TERMINACION: 6, // RN-SUPT-05.2
   MIN_PASSWORD_LENGTH: 8, // RNF-SEG-01
@@ -33,7 +33,7 @@ export function validarArchivo(file: File): { valido: boolean; error?: string } 
   if (!BUSINESS_CONSTANTS.ALLOWED_EXTENSIONS.some((ext) => fileName.endsWith(ext))) {
     return {
       valido: false,
-      error: 'Formato no válido. Solo se admiten PDF, JPG, PNG o XML.',
+      error: 'Formato no válido. Solo se admiten PDF, JPG, PNG, XML o XLSX.',
     };
   }
 
@@ -128,36 +128,6 @@ export function validarAvanceFisico(
   return { valido: true };
 }
 
-// Validación de cantidad aprobada y observacion obligatoria ante recorte (RN-SUP-01.1 y RN-SUP-01.2)
-export function validarCantidadAprobada(
-  cantidadAprobada: number,
-  cantidadEjecutada: number,
-  observaciones?: string
-): ValidationResult {
-  if (cantidadAprobada < 0) {
-    return {
-      valido: false,
-      error: 'La cantidad aprobada no puede ser negativa (RN-SUP-01.1).',
-    };
-  }
-
-  if (cantidadAprobada > cantidadEjecutada) {
-    return {
-      valido: false,
-      error: 'La cantidad aprobada no puede exceder la cantidad ejecutada (RN-SUP-01.1).',
-    };
-  }
-
-  if (cantidadAprobada < cantidadEjecutada && (!observaciones || !observaciones.trim())) {
-    return {
-      valido: false,
-      error: 'Debe capturar observaciones técnicas obligatorias al aprobar un volumen menor al ejecutado (RN-SUP-01.2).',
-    };
-  }
-
-  return { valido: true };
-}
-
 // Prohibición de auto-suspensión (RN-ADM-01.6)
 export function puedeCambiarEstatusUsuario(
   adminActual: UserSession,
@@ -170,7 +140,7 @@ export function puedeCambiarEstatusUsuario(
 export function puedeOperarEnObra(
   rol: UserRole,
   estadoObra: ObraStatus,
-  accion: 'bitacora' | 'estimacion' | 'generadores' | 'cierre'
+  accion: 'bitacora' | 'estimacion' | 'cierre'
 ): ValidationResult {
   if (rol === 'DIRECTIVO') {
     return {
@@ -187,20 +157,13 @@ export function puedeOperarEnObra(
   }
 
   if (estadoObra === 'EN_CONFIGURACION' || estadoObra === 'ALERTA_VACANTE_OPERATIVA') {
-    if (accion === 'bitacora' || accion === 'estimacion' || accion === 'generadores') {
+    if (accion === 'bitacora' || accion === 'estimacion') {
       return {
         valido: false,
         error:
         'Operación bloqueada: la obra está en configuración o tiene vacante operativa pendiente (RN-ADM-04.3 / RN-ADM-03.4).',
       };
     }
-  }
-
-  if (estadoObra === 'SUSPENDIDA' && accion === 'generadores') {
-    return {
-      valido: false,
-      error: 'Registro de generadores bloqueado mientras la obra permanezca suspendida (RN-RES-02.2).',
-    };
   }
 
   return { valido: true };

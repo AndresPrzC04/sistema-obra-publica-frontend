@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { HardHat, Lock, Mail, AlertCircle, ShieldCheck } from 'lucide-react';
+import { HardHat, Lock, Mail, AlertCircle, Loader2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { UserRole } from '../types/obra.types';
 
@@ -7,25 +7,14 @@ interface LoginPageProps {
   onLoginSuccess: (role: UserRole) => void;
 }
 
-const DEMO_ACCOUNTS: { email: string; role: UserRole; label: string }[] = [
-  { email: 'ana.solis@obra.gob.mx', role: 'ADMINISTRADOR', label: 'Administrador (Ana Solís)' },
-  { email: 'marco.torres@obra.gob.mx', role: 'RESIDENTE', label: 'Residente (Ing. Marco Torres)' },
-  { email: 'lucia.ramirez@obra.gob.mx', role: 'SUPERVISOR', label: 'Supervisor (Ing. Lucía Ramírez)' },
-  {
-    email: 'javier.mendoza@constructoradelNorte.mx',
-    role: 'SUPERINTENDENTE',
-    label: 'Superintendente (Ing. Javier Mendoza)',
-  },
-  { email: 'carlos.lopez@obra.gob.mx', role: 'DIRECTIVO', label: 'Directivo (Carlos López)' },
-];
-
 export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
-  const { loginAsRole, sessionExpired } = useAuth();
+  const { login, sessionExpired } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -35,23 +24,24 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       return;
     }
 
-    if (password.length < 8) {
-      setError('La contraseña debe tener al menos 8 caracteres (RNF-SEG-01).');
+    if (!password) {
+      setError('Ingresa tu contraseña.');
       return;
     }
 
-    // Validación simulada contra el diccionario de correos autorizados (RN-ADM-01.8 / RNF-SEG-06)
-    const matched = DEMO_ACCOUNTS.find((acc) => acc.email.toLowerCase() === normalized);
-    if (!matched && !normalized.endsWith('@obra.gob.mx')) {
+    setIsSubmitting(true);
+    try {
+      const assignedRole = await login(normalized, password);
+      onLoginSuccess(assignedRole);
+    } catch (err) {
       setError(
-        'Correo no reconocido en el diccionario institucional o de contratistas vigentes (RNF-SEG-06).'
+        err instanceof Error
+          ? err.message
+          : 'No se pudo iniciar sesión. Verifica tus credenciales e intenta nuevamente.'
       );
-      return;
+    } finally {
+      setIsSubmitting(false);
     }
-
-    const assignedRole: UserRole = matched ? matched.role : 'RESIDENTE';
-    loginAsRole(assignedRole);
-    onLoginSuccess(assignedRole);
   };
 
   return (
@@ -98,8 +88,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
+                disabled={isSubmitting}
                 placeholder="usuario@obra.gob.mx"
-                className="w-full pl-9 pr-3 py-2.5 text-xs rounded-lg bg-canvas border border-line-strong text-fg focus:border-brand"
+                className="w-full pl-9 pr-3 py-2.5 text-xs rounded-lg bg-canvas border border-line-strong text-fg focus:border-brand disabled:opacity-60"
               />
             </div>
           </div>
@@ -114,8 +105,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Mínimo 8 caracteres"
-                className="w-full pl-9 pr-3 py-2.5 text-xs rounded-lg bg-canvas border border-line-strong text-fg focus:border-brand"
+                disabled={isSubmitting}
+                placeholder="Ingresa tu contraseña"
+                className="w-full pl-9 pr-3 py-2.5 text-xs rounded-lg bg-canvas border border-line-strong text-fg focus:border-brand disabled:opacity-60"
               />
             </div>
           </div>
@@ -123,45 +115,28 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           {error && (
             <div
               role="alert"
-              className="p-2.5 rounded-lg bg-danger-bg border border-danger-line text-danger-fg text-xs"
+              className="flex items-start gap-2 p-2.5 rounded-lg bg-danger-bg border border-danger-line text-danger-fg text-xs"
             >
-              {error}
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
             </div>
           )}
 
           <button
             type="submit"
-            className="w-full py-2.5 px-4 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold transition-colors cursor-pointer"
+            disabled={isSubmitting}
+            className="w-full py-2.5 px-4 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors cursor-pointer flex items-center justify-center gap-2"
           >
-            Iniciar sesión
+            {isSubmitting ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Iniciando sesión...</span>
+              </>
+            ) : (
+              'Iniciar sesión'
+            )}
           </button>
         </form>
-
-        {/* Atajo de prototipo para pruebas por rol */}
-        <div className="pt-4 border-t border-line space-y-2.5">
-          <div className="flex items-center justify-between text-[11px] text-fg-muted ">
-            <span className="font-semibold uppercase tracking-wider">
-              Acceso rápido (Prototipo)
-            </span>
-            <ShieldCheck className="w-3.5 h-3.5 text-accent" />
-          </div>
-          <div className="grid grid-cols-1 gap-1.5">
-            {DEMO_ACCOUNTS.map((acc) => (
-              <button
-                key={acc.role}
-                type="button"
-                onClick={() => {
-                  loginAsRole(acc.role);
-                  onLoginSuccess(acc.role);
-                }}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-line hover:border-brand hover:bg-info-bg/40 text-xs text-fg-soft transition-colors cursor-pointer"
-              >
-                <span className="font-medium">{acc.label}</span>
-                <span className="text-[10px] font-semibold text-accent">{acc.role}</span>
-              </button>
-            ))}
-          </div>
-        </div>
       </div>
     </div>
   );

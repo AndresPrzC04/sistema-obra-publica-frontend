@@ -3,7 +3,6 @@ import {
   LayoutDashboard,
   HardHat,
   ListChecks,
-  CalendarClock,
   BookOpen,
   Calculator,
   FolderOpen,
@@ -23,7 +22,6 @@ import {
 } from 'lucide-react';
 import { useAuth, type Appearance } from '../../context/AuthContext';
 import { useObra } from '../../context/ObraContext';
-import type { UserRole } from '../../types/obra.types';
 import { StatusBadge } from '../common/StatusBadge';
 
 
@@ -51,8 +49,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   onNavigate,
   children,
 }) => {
-  const { user, appearance, setAppearance, highContrast, setHighContrast, loginAsRole, logout } =
-    useAuth();
+  const { user, appearance, setAppearance, highContrast, setHighContrast, logout } = useAuth();
   const { obras, selectedObra} = useObra();
   const [accOpen, setAccOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -102,7 +99,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         { id: 'inicio', label: 'Inicio', icon: LayoutDashboard },
         { id: 'mis-obras', label: 'Mis obras', icon: HardHat },
         { id: 'catalogo', label: 'Catálogo de conceptos', icon: ListChecks },
-        { id: 'programa', label: 'Programa de ejecución', icon: CalendarClock },
         { id: 'bitacora', label: 'Bitácora', icon: BookOpen },
         { id: 'estimaciones', label: 'Estimaciones', icon: Calculator },
         { id: 'cierre', label: 'Documentos y Cierre', icon: FolderOpen },
@@ -308,23 +304,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           </div>
 
           <div className="flex items-center gap-3 sm:gap-4 shrink-0">
-            <select
-              aria-label="Simular rol"
-              value={user.rol}
-              onChange={(e) => {
-                const newRole = e.target.value as UserRole;
-                loginAsRole(newRole);
-                onNavigate(newRole === 'ADMINISTRADOR' ? 'admin-usuarios' : 'inicio');
-              }}
-              className="hidden sm:block text-xs border border-warn-line bg-warn-bg text-warn-fg rounded-md px-2 py-1 font-medium cursor-pointer"
-            >
-              <option value="RESIDENTE">Simular: Residente</option>
-              <option value="SUPERVISOR">Simular: Supervisor</option>
-              <option value="SUPERINTENDENTE">Simular: Superintendente</option>
-              <option value="DIRECTIVO">Simular: Directivo</option>
-              <option value="ADMINISTRADOR">Simular: Administrador</option>
-            </select>
-
             {/* Campana de notificaciones (RNF-USA-03) */}
             <div className="relative">
               <button

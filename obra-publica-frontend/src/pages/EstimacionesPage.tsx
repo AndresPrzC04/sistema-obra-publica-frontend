@@ -117,8 +117,8 @@ interface EstimacionItem {
 
 // Constantes fiscales / normativas
 const TASA_IVA = 0.16;
-// Nota: En pizarrón se anotó 0.05% (0.0005). Si el profesor confirma "5 al millar" (0.5%), cambiar a 0.005.
-const TASA_RETENCION_SFP = 0.0005;
+// Retención 5 al millar SFP (0.5%) empatada con el backend
+const TASA_RETENCION_SFP = 0.005;
 
 const CONTRATO_EXTRA_BY_OBRA: Record<
   string,
@@ -1006,7 +1006,7 @@ export const EstimacionesPage: React.FC = () => {
                   <p className="text-[11px] text-fg-muted">
                     Importe estimado: <strong>{formatMXN(est.importeEstimado)}</strong> ·
                     Amortización: -{formatMXN(est.amortizacionEstimacion)} · IVA 16%:{' '}
-                    +{formatMXN(est.iva)} · Ret. 0.05% SFP: -{formatMXN(est.retencionSfp)}
+                    +{formatMXN(est.iva)} · Ret. 0.5% SFP: -{formatMXN(est.retencionSfp)}
                     {est.retencionAtraso > 0
                       ? ` · Ret. atraso: -${formatMXN(est.retencionAtraso)}`
                       : ''}
@@ -1370,7 +1370,7 @@ export const EstimacionesPage: React.FC = () => {
                     </div>
 
                     <div className="flex justify-between">
-                      <span className="text-fg-muted">Retención 0.05% SFP (Ⓒ):</span>
+                      <span className="text-fg-muted">Retención 0.5% SFP (Ⓒ):</span>
                       <span className="font-semibold text-danger-fg">
                         -{formatMXN(caratulaEnVivo.retencionSfp)}
                       </span>
@@ -1611,7 +1611,7 @@ export const EstimacionesPage: React.FC = () => {
                   {formatMXN(detailTarget.retencionAtraso)}
                 </p>
                 <p>
-                  <span className="text-fg-muted">Retención 0.05% SFP:</span> -
+                  <span className="text-fg-muted">Retención 0.5% SFP:</span> -
                   {formatMXN(detailTarget.retencionSfp)}
                 </p>
                 <div className="pt-2 mt-2 border-t border-line">
