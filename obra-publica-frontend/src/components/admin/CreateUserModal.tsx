@@ -1,47 +1,64 @@
 import React, { useState } from 'react';
-import { UserPlus, ShieldAlert, X } from 'lucide-react';
-import type { UserRole } from '../../types/obra.types';
-import type { AdminUserRecord } from '../../mocks/admin.mock';
+import { UserPlus, ShieldAlert, X, Loader2 } from 'lucide-react';
+import {
+  adminService,
+  type RolUsuarioPublic,
+  type UsuarioPublic,
+} from '../../services/admin.service';
 
 interface CreateUserModalProps {
   open: boolean;
-  existingEmails: string[];
+  roles: RolUsuarioPublic[];
   onClose: () => void;
-  onCreateUser: (newUser: Omit<AdminUserRecord, 'id'>) => void;
+  onUserCreated: (created: UsuarioPublic) => Promise<void> | void;
 }
-
-const INTERNAL_DOMAINS = ['@obra.gob.mx'];
-const ACTIVE_CONTRACTOR_DOMAINS = ['@constructoradelnorte.mx'];
-
-const ALL_ROLES: readonly UserRole[] = [
-  'RESIDENTE',
-  'SUPERVISOR',
-  'SUPERINTENDENTE',
-  'DIRECTIVO',
-  'ADMINISTRADOR',
-];
 
 export const CreateUserModal: React.FC<CreateUserModalProps> = ({
   open,
-  existingEmails,
+  roles,
   onClose,
-  onCreateUser,
+  onUserCreated,
 }) => {
-  const [nombre, setNombre] = useState('');
-  const [area, setArea] = useState('Residencia');
+  const [nombreCompleto, setNombreCompleto] = useState('');
   const [correo, setCorreo] = useState('');
-  const [rol, setRol] = useState<UserRole>('RESIDENTE');
+  const [selectedRoleId, setSelectedRoleId] = useState<number | null>(null);
   const [password, setPassword] = useState('');
   const [firmaElectronica, setFirmaElectronica] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const activeRoles = roles.filter((r) => r.activo);
+  const effectiveRoleId: number | null =
+    selectedRoleId !== null
+      ? selectedRoleId
+      : activeRoles.length > 0
+        ? activeRoles[0].id_rol_usuario
+        : null;
+
+  const selectedRoleObj = activeRoles.find((r) => r.id_rol_usuario === effectiveRoleId);
+  const isSuperintendente = selectedRoleObj?.nombre.toUpperCase() === 'SUPERINTENDENTE';
+
+  const resetForm = () => {
+    setNombreCompleto('');
+    setCorreo('');
+    setPassword('');
+    setFirmaElectronica('');
+    setError(null);
+  };
+
+  const handleClose = () => {
+    if (submitting) return;
+    setError(null);
+    onClose();
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
-    const nombreTrim = nombre.trim();
+    const nombreTrim = nombreCompleto.trim();
     const correoNorm = correo.trim().toLowerCase();
 
     if (!nombreTrim || !correoNorm || !correoNorm.includes('@')) {
@@ -49,67 +66,50 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
       return;
     }
 
-    // RN-ADM-01.1: Unicidad de correo
-    if (existingEmails.some((em) => em.toLowerCase() === correoNorm)) {
-      setError('El correo proporcionado ya existe en el sistema (RN-ADM-01.1).');
+    if (effectiveRoleId === null) {
+      setError('Selecciona un rol válido.');
       return;
     }
 
-    // RN-ADM-01.8 y RN-ADM-01.10: Validación por diccionario de correos autorizados
-    if (rol === 'SUPERINTENDENTE') {
-      const validContractor = ACTIVE_CONTRACTOR_DOMAINS.some((dom) =>
-        correoNorm.endsWith(dom)
-      );
-      if (!validContractor) {
-        setError(
-          'El correo proporcionado no pertenece al diccionario de correos autorizados de ninguna empresa contratista con contrato activo (RN-ADM-01.10).'
-        );
-        return;
-      }
-    } else {
-      const validInternal = INTERNAL_DOMAINS.some((dom) =>
-        correoNorm.endsWith(dom)
-      );
-      if (!validInternal) {
-        setError(
-          'Para roles internos solo se permiten correos del dominio institucional autorizado @obra.gob.mx (RN-ADM-01.8).'
-        );
-        return;
-      }
-    }
-
-    // RNF-SEG-01: Longitud mínima de contraseña y firma electrónica
     if (password.length < 8) {
       setError('La contraseña inicial debe tener al menos 8 caracteres (RNF-SEG-01).');
       return;
     }
 
-    if (firmaElectronica.trim().length < 6) {
+    const firmaTrim = firmaElectronica.trim();
+    if (firmaTrim && firmaTrim.length < 6) {
       setError('La firma electrónica debe tener al menos 6 caracteres (RNF-SEG-01).');
       return;
     }
 
-    onCreateUser({
-      nombre: nombreTrim,
-      area: area.trim() || 'Administración',
-      correo: correoNorm,
-      rol,
-      obrasAsignadas: [],
-      estado: 'ACTIVO',
-      tieneHistorialOperativo: false,
-    });
+    setSubmitting(true);
+    try {
+      const created = await adminService.createUsuario({
+        id_rol_usuario: Number(effectiveRoleId),
+        nombre_completo: nombreTrim,
+        correo: correoNorm,
+        password,
+        firma_electronica: firmaTrim || null,
+      });
 
-    setNombre('');
-    setCorreo('');
-    setPassword('');
-    setFirmaElectronica('');
-    onClose();
+      resetForm();
+      await onUserCreated(created);
+      onClose();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo registrar el usuario en el servidor.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-      onClick={onClose}
+      onClick={handleClose}
     >
       <div
         className="bg-surface border border-line rounded-xl max-w-md w-full p-5 shadow-xl"
@@ -124,9 +124,10 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
+            disabled={submitting}
             aria-label="Cerrar modal"
-            className="text-fg-muted hover:text-fg-soft cursor-pointer"
+            className="text-fg-muted hover:text-fg-soft cursor-pointer disabled:opacity-50"
           >
             <X className="w-4 h-4" />
           </button>
@@ -139,70 +140,49 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
             </label>
             <input
               type="text"
-              value={nombre}
-              onChange={(e) => setNombre(e.target.value)}
+              value={nombreCompleto}
+              onChange={(e) => setNombreCompleto(e.target.value)}
+              disabled={submitting}
               placeholder="Ej. Ing. Patricia Morales"
-              className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas "
+              className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas disabled:opacity-60"
             />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                Rol único (1:1) *
-              </label>
-              <select
-                value={rol}
-                onChange={(e) => {
-                  const nextRole = e.target.value as UserRole;
-                  setRol(nextRole);
-                  if (nextRole === 'SUPERINTENDENTE') {
-                    setArea('Superintendente');
-                  } else if (nextRole === 'DIRECTIVO') {
-                    setArea('Dirección de Obras');
-                  } else if (nextRole === 'ADMINISTRADOR') {
-                    setArea('Administración');
-                  } else {
-                    setArea(nextRole === 'SUPERVISOR' ? 'Supervisión' : 'Residencia');
-                  }
-                }}
-                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas cursor-pointer"
-              >
-                {ALL_ROLES.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                Área / Dependencia
-              </label>
-              <input
-                type="text"
-                value={area}
-                onChange={(e) => setArea(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas "
-              />
-            </div>
           </div>
 
           <div>
             <label className="block text-[11px] font-medium text-fg-soft mb-1">
-              Correo electrónico ({rol === 'SUPERINTENDENTE' ? '@constructoradelnorte.mx' : '@obra.gob.mx'}) *
+              Rol único (1:1) *
+            </label>
+            <select
+              value={effectiveRoleId ?? ''}
+              onChange={(e) => setSelectedRoleId(Number(e.target.value))}
+              disabled={submitting || activeRoles.length === 0}
+              className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas cursor-pointer disabled:opacity-60"
+            >
+              {activeRoles.length === 0 ? (
+                <option value="">Sin roles disponibles</option>
+              ) : (
+                activeRoles.map((r) => (
+                  <option key={r.id_rol_usuario} value={r.id_rol_usuario}>
+                    {r.nombre}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-fg-soft mb-1">
+              Correo electrónico autorizado ({isSuperintendente ? 'contratista vigente' : 'institucional'}) *
             </label>
             <input
               type="email"
               value={correo}
               onChange={(e) => setCorreo(e.target.value)}
+              disabled={submitting}
               placeholder={
-                rol === 'SUPERINTENDENTE'
-                  ? 'nombre@constructoradelnorte.mx'
-                  : 'nombre@obra.gob.mx'
+                isSuperintendente ? 'nombre@empresa.mx' : 'nombre@obra.gob.mx'
               }
-              className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas "
+              className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas disabled:opacity-60"
             />
           </div>
 
@@ -215,21 +195,23 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                disabled={submitting}
                 placeholder="••••••••"
-                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas "
+                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas disabled:opacity-60"
               />
             </div>
 
             <div>
               <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                Firma electrónica (mín. 6) *
+                Firma electrónica (mín. 6)
               </label>
               <input
                 type="password"
                 value={firmaElectronica}
                 onChange={(e) => setFirmaElectronica(e.target.value)}
+                disabled={submitting}
                 placeholder="••••••"
-                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas "
+                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas disabled:opacity-60"
               />
             </div>
           </div>
@@ -247,16 +229,19 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({
           <div className="flex justify-end gap-2 pt-3 border-t border-line ">
             <button
               type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 rounded-lg border border-line-strong font-medium cursor-pointer"
+              onClick={handleClose}
+              disabled={submitting}
+              className="px-3 py-1.5 rounded-lg border border-line-strong font-medium cursor-pointer disabled:opacity-50"
             >
               Cancelar
             </button>
             <button
               type="submit"
-              className="px-3.5 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-white font-semibold cursor-pointer"
+              disabled={submitting || activeRoles.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-white font-semibold cursor-pointer disabled:opacity-60"
             >
-              Crear cuenta
+              {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{submitting ? 'Registrando...' : 'Crear cuenta'}</span>
             </button>
           </div>
         </form>

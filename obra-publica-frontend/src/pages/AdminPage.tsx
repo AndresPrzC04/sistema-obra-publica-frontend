@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Search,
   Info,
@@ -8,16 +8,18 @@ import {
   Lock,
   ChevronDown,
   ShieldAlert,
+  CheckCircle2,
+  Loader2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import type { UserRole } from '../types/obra.types';
 import { puedeCambiarEstatusUsuario } from '../utils/businessRules';
 import {
-  INITIAL_ADMIN_USERS,
-  INITIAL_AUDIT_PREVIEW,
-  type AdminUserRecord,
-  type AuditLogPreviewItem,
-} from '../mocks/admin.mock';
+  adminService,
+  type AuditoriaLogPublic,
+  type ObraPublic,
+  type RolUsuarioPublic,
+  type UsuarioPublic,
+} from '../services/admin.service';
 import { AdminVinculacionTab } from '../components/admin/AdminVinculacionTab';
 import { AdminCatalogosTab } from '../components/admin/AdminCatalogosTab';
 import { AdminLogsTab } from '../components/admin/AdminLogsTab';
@@ -29,15 +31,8 @@ interface AdminPageProps {
   activeSubSection?: string;
 }
 
-const OPERATIONAL_ROLES: readonly UserRole[] = [
-  'RESIDENTE',
-  'SUPERVISOR',
-  'SUPERINTENDENTE',
-  'DIRECTIVO',
-];
-
-function formatRoleLabel(role: UserRole): string {
-  switch (role) {
+function formatRoleLabel(roleName: string): string {
+  switch (roleName.toUpperCase()) {
     case 'ADMINISTRADOR':
       return 'Administrador';
     case 'SUPERINTENDENTE':
@@ -48,7 +43,18 @@ function formatRoleLabel(role: UserRole): string {
       return 'Residente';
     case 'DIRECTIVO':
       return 'Directivo';
+    default:
+      return roleName;
   }
+}
+
+function formatUtcDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString('es-MX', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
 }
 
 function mapSectionToTab(section?: string): AdminTabId {
@@ -66,115 +72,223 @@ function mapSectionToTab(section?: string): AdminTabId {
 
 export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
   const { user } = useAuth();
-  const [activeTab, setActiveTab] = useState<AdminTabId>(() =>
-    mapSectionToTab(activeSubSection)
-  );
-  const [users, setUsers] = useState<AdminUserRecord[]>(INITIAL_ADMIN_USERS);
-  const [logs, setLogs] = useState<AuditLogPreviewItem[]>(INITIAL_AUDIT_PREVIEW);
+  const [manualTab, setManualTab] = useState<{ section?: string; tab: AdminTabId } | null>(null);
+  const activeTab: AdminTabId =
+    manualTab && manualTab.section === activeSubSection
+      ? manualTab.tab
+      : mapSectionToTab(activeSubSection);
+
+  const [roles, setRoles] = useState<RolUsuarioPublic[]>([]);
+  const [users, setUsers] = useState<UsuarioPublic[]>([]);
+  const [obras, setObras] = useState<ObraPublic[]>([]);
+  const [obrasPorUsuario, setObrasPorUsuario] = useState<Record<number, string[]>>({});
+  const [logs, setLogs] = useState<AuditoriaLogPublic[]>([]);
+
+  const [loading, setLoading] = useState(true);
+  const [busyUserId, setBusyUserId] = useState<number | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
   const [openMenuUserId, setOpenMenuUserId] = useState<number | null>(null);
   const [page, setPage] = useState(1);
   const [createUserModalOpen, setCreateUserModalOpen] = useState(false);
 
   const pageSize = 10;
 
-  React.useEffect(() => {
-    setActiveTab(mapSectionToTab(activeSubSection));
-  }, [activeSubSection]);
+  const loadAccountsData = useCallback(async () => {
+    setLoading(true);
+    setFeedbackError(null);
+    try {
+      const [rolesData, usersData, obrasData, logsData] = await Promise.all([
+        adminService.getRoles(),
+        adminService.getUsuarios(),
+        adminService.getObras(0, 100),
+        adminService.getAuditoria(0, 5),
+      ]);
 
-  const totalRegistrados = 32 + (users.length - INITIAL_ADMIN_USERS.length);
+      setRoles(rolesData);
+      setUsers(usersData);
+      setObras(obrasData);
+      setLogs(logsData);
+
+      // Consultar asignaciones por obra para reflejar proyectos activos por usuario
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const asignacionesPorObra = await Promise.all(
+        obrasData.map(async (obra) => {
+          try {
+            const asigs = await adminService.getAsignacionesPorObra(obra.id_obra);
+            return { obra, asigs };
+          } catch {
+            return { obra, asigs: [] };
+          }
+        })
+      );
+
+      const mapaUsuarioObras: Record<number, string[]> = {};
+      for (const { obra, asigs } of asignacionesPorObra) {
+        const label = `#${obra.id_obra} · ${obra.nombre_obra}`;
+        for (const asig of asigs) {
+          const vigente =
+            !asig.fecha_fin_asignacion || asig.fecha_fin_asignacion >= todayIso;
+          if (!vigente) continue;
+          if (!mapaUsuarioObras[asig.id_usuario]) {
+            mapaUsuarioObras[asig.id_usuario] = [];
+          }
+          if (!mapaUsuarioObras[asig.id_usuario].includes(label)) {
+            mapaUsuarioObras[asig.id_usuario].push(label);
+          }
+        }
+      }
+      setObrasPorUsuario(mapaUsuarioObras);
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo cargar la información administrativa.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'cuentas') {
+      void loadAccountsData();
+    }
+  }, [activeTab, loadAccountsData]);
+
+  const roleMap = useMemo(() => {
+    const map = new Map<number, RolUsuarioPublic>();
+    for (const r of roles) {
+      map.set(r.id_rol_usuario, r);
+    }
+    return map;
+  }, [roles]);
+
+  const userNameMap = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const u of users) {
+      map.set(u.id_usuario, u.nombre_completo);
+    }
+    return map;
+  }, [users]);
+
+  const obraNameMap = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const o of obras) {
+      map.set(o.id_obra, `#${o.id_obra} · ${o.nombre_obra}`);
+    }
+    return map;
+  }, [obras]);
+
+  const operationalRoles = useMemo(
+    () => roles.filter((r) => r.activo && r.nombre.toUpperCase() !== 'ADMINISTRADOR'),
+    [roles]
+  );
+
+  const getUserRoleName = useCallback(
+    (u: UsuarioPublic): string => {
+      return (
+        u.rol?.nombre ??
+        roleMap.get(u.id_rol_usuario)?.nombre ??
+        `ROL_${u.id_rol_usuario}`
+      ).toUpperCase();
+    },
+    [roleMap]
+  );
 
   const filteredUsers = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     if (!q) return users;
-    return users.filter(
-      (u) =>
-        u.nombre.toLowerCase().includes(q) ||
+    return users.filter((u) => {
+      const rolNombre = getUserRoleName(u).toLowerCase();
+      const assigned = obrasPorUsuario[u.id_usuario] ?? [];
+      return (
+        u.nombre_completo.toLowerCase().includes(q) ||
         u.correo.toLowerCase().includes(q) ||
-        u.rol.toLowerCase().includes(q) ||
-        u.obrasAsignadas.some((obra) => obra.toLowerCase().includes(q))
-    );
-  }, [users, searchTerm]);
+        rolNombre.includes(q) ||
+        String(u.id_usuario).includes(q) ||
+        assigned.some((obraLabel) => obraLabel.toLowerCase().includes(q))
+      );
+    });
+  }, [users, searchTerm, getUserRoleName, obrasPorUsuario]);
 
-  const appendAuditLog = (
-    accion: AuditLogPreviewItem['accion'],
-    detalle: string
-  ) => {
-    const now = new Date();
-    const hora = now.toTimeString().slice(0, 8);
-    const newItem: AuditLogPreviewItem = {
-      id: `log-${Date.now()}`,
-      fechaHora: `14 oct 2024 · ${hora}`,
-      actor: user?.nombre ?? 'Ana Solís',
-      accion,
-      detalle,
-    };
-    setLogs((prev) => [newItem, ...prev.slice(0, 3)]);
-  };
+  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const pagedUsers = filteredUsers.slice(
+    (currentPage - 1) * pageSize,
+    currentPage * pageSize
+  );
 
-  const handleToggleStatus = (targetUser: AdminUserRecord) => {
+  const handleSuspendUser = async (targetUser: UsuarioPublic) => {
     setFeedbackError(null);
+    setFeedbackSuccess(null);
     setOpenMenuUserId(null);
     if (!user) return;
 
-    if (!puedeCambiarEstatusUsuario(user, targetUser.id)) {
+    if (!targetUser.activo) {
+      setFeedbackError('El usuario ya se encuentra suspendido lógicamente.');
+      return;
+    }
+
+    if (!puedeCambiarEstatusUsuario(user, targetUser.id_usuario)) {
       setFeedbackError(
         'Acción bloqueada: Un Administrador autenticado no puede suspender su propia cuenta.'
       );
       return;
     }
 
-    const nextStatus = targetUser.estado === 'ACTIVO' ? 'SUSPENDIDO' : 'ACTIVO';
-
-    if (targetUser.rol === 'ADMINISTRADOR' && nextStatus === 'SUSPENDIDO') {
-      const activeAdmins = users.filter(
-        (u) => u.rol === 'ADMINISTRADOR' && u.estado === 'ACTIVO'
-      ).length;
-      if (activeAdmins <= 1) {
-        setFeedbackError(
-          'Acción bloqueada: El sistema debe mantener al menos 1 Administrador activo.'
-        );
-        return;
-      }
+    setBusyUserId(targetUser.id_usuario);
+    try {
+      const res = await adminService.suspenderUsuario(targetUser.id_usuario);
+      setFeedbackSuccess(
+        res.obras_en_alerta_vacante_operativa.length > 0
+          ? `${res.mensaje} ${res.alerta_vacante}`
+          : res.mensaje
+      );
+      await loadAccountsData();
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo suspender la cuenta de usuario.'
+      );
+    } finally {
+      setBusyUserId(null);
     }
-
-    setUsers((prev) =>
-      prev.map((u) => (u.id === targetUser.id ? { ...u, estado: nextStatus } : u))
-    );
-    appendAuditLog(
-      nextStatus === 'SUSPENDIDO' ? 'Suspender' : 'Autorizar',
-      `${
-        nextStatus === 'SUSPENDIDO' ? 'Suspensión lógica' : 'Reactivación'
-      } de cuenta para ${targetUser.nombre}`
-    );
   };
 
-  const handleRoleChange = (targetUser: AdminUserRecord, newRole: UserRole) => {
+  const handleRoleChange = async (targetUser: UsuarioPublic, newRoleId: number) => {
     setFeedbackError(null);
-    if (!user || targetUser.rol === newRole) return;
+    setFeedbackSuccess(null);
+    if (!user || targetUser.id_rol_usuario === newRoleId) return;
 
-    if (user.id === targetUser.id) {
+    if (user.id === targetUser.id_usuario) {
       setFeedbackError(
         'Acción bloqueada: Un Administrador autenticado no puede cambiar su propio rol.'
       );
       return;
     }
 
-    if (targetUser.obrasAsignadas.length > 0 || targetUser.tieneHistorialOperativo) {
-      setFeedbackError(
-        `Cambio de rol bloqueado: ${targetUser.nombre} cuenta con asignaciones o historial previo. Debe suspenderse la cuenta anterior y crear una nueva.`
+    setBusyUserId(targetUser.id_usuario);
+    try {
+      await adminService.updateUsuario(targetUser.id_usuario, {
+        id_rol_usuario: newRoleId,
+      });
+      const roleName = roleMap.get(newRoleId)?.nombre ?? `Rol #${newRoleId}`;
+      setFeedbackSuccess(
+        `Rol actualizado a ${formatRoleLabel(roleName)} para ${targetUser.nombre_completo}.`
       );
-      return;
+      await loadAccountsData();
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo actualizar el rol del usuario.'
+      );
+    } finally {
+      setBusyUserId(null);
     }
-
-    setUsers((prev) =>
-      prev.map((u) => (u.id === targetUser.id ? { ...u, rol: newRole } : u))
-    );
-    appendAuditLog(
-      'Autorizar',
-      `Asignación de rol ${formatRoleLabel(newRole)} a ${targetUser.nombre}`
-    );
   };
 
   return (
@@ -182,10 +296,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
       <div className="flex flex-col gap-3">
         <div className="flex items-center justify-between text-[11px] font-semibold text-fg-muted ">
           <span className="uppercase tracking-wider">Administración del sistema</span>
-          <span className="inline-flex items-center gap-1.5 font-normal">
-            <RefreshCw className="w-3 h-3" />
-            Actualizado hoy, 08:45 h
-          </span>
+          {activeTab === 'cuentas' && (
+            <button
+              type="button"
+              onClick={() => void loadAccountsData()}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 font-normal hover:text-fg cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+              Actualizar listado
+            </button>
+          )}
         </div>
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div className="space-y-2.5">
@@ -194,13 +315,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
             </h1>
             <div className="flex flex-wrap items-center gap-4 text-xs text-fg-muted ">
               <span className="px-2.5 py-1 rounded-md bg-info-bg text-accent font-semibold">
-                {totalRegistrados} usuarios registrados
+                {users.length} usuarios registrados
               </span>
               <span className="inline-flex items-center gap-1">
                 <MapPin className="w-3.5 h-3.5" />
                 Dirección de Obras
               </span>
-              <span>Última auditoría: 14 oct 2024</span>
+              {logs[0] && (
+                <span>Último evento: {formatUtcDate(logs[0].fecha_inicio)}</span>
+              )}
             </div>
           </div>
 
@@ -209,13 +332,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
               type="button"
               onClick={() => {
                 setFeedbackError(null);
+                setFeedbackSuccess(null);
                 setCreateUserModalOpen(true);
               }}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold transition-colors cursor-pointer self-start md:self-auto"
             >
               <Plus className="w-4 h-4" />
               Crear nuevo usuario
-              </button>
+            </button>
           )}
         </div>
       </div>
@@ -239,6 +363,25 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
         </div>
       )}
 
+      {feedbackSuccess && (
+        <div
+          role="status"
+          className="flex items-start justify-between gap-3 p-3 rounded-lg bg-ok-bg border border-ok-line text-ok-fg text-xs"
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-ok-fg" />
+            <span>{feedbackSuccess}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedbackSuccess(null)}
+            className="text-ok-fg hover:underline font-medium shrink-0 cursor-pointer"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
+
       {activeTab === 'cuentas' && (
         <>
           <div className="flex flex-col lg:flex-row lg:items-center gap-3">
@@ -251,7 +394,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
                   setSearchTerm(e.target.value);
                   setPage(1);
                 }}
-                placeholder="Buscar usuario, correo o proyecto"
+                placeholder="Buscar usuario, correo, ID o proyecto"
                 className="w-full pl-9 pr-3 py-2 text-xs rounded-lg bg-surface border border-line text-fg placeholder:text-fg-muted focus:border-brand"
               />
             </div>
@@ -259,7 +402,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
             <div className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-surface border border-line text-xs text-fg-muted ">
               <Info className="w-3.5 h-3.5 shrink-0 text-fg-muted" />
               <span>
-                Roles disponibles: Residente, Supervisor, Superintendente, Directivo
+                Roles activos:{' '}
+                {roles.length > 0
+                  ? roles.map((r) => formatRoleLabel(r.nombre)).join(', ')
+                  : 'Cargando roles...'}
               </span>
             </div>
           </div>
@@ -270,208 +416,231 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
                 Listado de usuarios
               </h2>
               <span className="text-xs text-fg-muted">
-                {totalRegistrados} usuarios registrados
+                {filteredUsers.length} de {users.length} usuarios
               </span>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-canvas/80 text-[10px] font-medium text-fg-muted uppercase tracking-wider border-b border-line ">
-                    <th className="py-2.5 px-5">Usuario</th>
-                    <th className="py-2.5 px-4">Correo</th>
-                    <th className="py-2.5 px-4">Rol Único</th>
-                    <th className="py-2.5 px-4">Obras Asignadas</th>
-                    <th className="py-2.5 px-4">Estatus</th>
-                    <th className="py-2.5 px-5 text-right">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line text-xs">
-                  {filteredUsers.map((row) => {
-                    const isCurrentAdmin = user?.id === row.id;
-                    const roleLocked =
-                      row.rol === 'ADMINISTRADOR' ||
-                      row.obrasAsignadas.length > 0 ||
-                      row.tieneHistorialOperativo;
-                    const isActive = row.estado === 'ACTIVO';
-                    const isMenuOpen = openMenuUserId === row.id;
+            {loading ? (
+              <div className="py-12 flex items-center justify-center gap-2 text-xs text-fg-muted">
+                <Loader2 className="w-4 h-4 animate-spin text-accent" />
+                <span>Cargando cuentas de usuario desde el servidor...</span>
+              </div>
+            ) : pagedUsers.length === 0 ? (
+              <div className="py-10 text-center text-xs text-fg-muted">
+                No se encontraron usuarios con los criterios de búsqueda.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-canvas/80 text-[10px] font-medium text-fg-muted uppercase tracking-wider border-b border-line ">
+                      <th className="py-2.5 px-5">Usuario</th>
+                      <th className="py-2.5 px-4">Correo</th>
+                      <th className="py-2.5 px-4">Rol Único</th>
+                      <th className="py-2.5 px-4">Obras Asignadas</th>
+                      <th className="py-2.5 px-4">Estatus</th>
+                      <th className="py-2.5 px-5 text-right">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line text-xs">
+                    {pagedUsers.map((row) => {
+                      const roleName = getUserRoleName(row);
+                      const isRowAdmin = roleName === 'ADMINISTRADOR';
+                      const isCurrentAdmin = user?.id === row.id_usuario;
+                      const obrasUsuario = obrasPorUsuario[row.id_usuario] ?? [];
+                      const isBusy = busyUserId === row.id_usuario;
+                      const roleLocked =
+                        isRowAdmin ||
+                        isCurrentAdmin ||
+                        !row.activo ||
+                        obrasUsuario.length > 0 ||
+                        isBusy;
+                      const isMenuOpen = openMenuUserId === row.id_usuario;
 
-                    return (
-                      <tr
-                        key={row.id}
-                        className="hover:bg-subtle/60 transition-colors"
-                      >
-                        <td className="py-2.5 px-5">
-                          <div className="font-medium text-fg ">
-                            {row.nombre}
-                          </div>
-                          <div className="text-[10px] text-fg-muted">{row.area}</div>
-                        </td>
-
-                        <td className="py-2.5 px-4 text-fg-muted ">
-                          {row.correo}
-                        </td>
-
-                        <td className="py-2.5 px-4">
-                          {row.rol === 'ADMINISTRADOR' ? (
-                            <span className="font-semibold text-fg ">
-                              Administrador
-                            </span>
-                          ) : (
-                            <div className="relative inline-flex items-center w-40">
-                              <select
-                                aria-label={`Rol único de ${row.nombre}`}
-                                value={row.rol}
-                                disabled={roleLocked}
-                                onChange={(e) =>
-                                  handleRoleChange(row, e.target.value as UserRole)
-                                }
-                                className={`w-full appearance-none rounded-md border px-2.5 py-1.5 pr-7 text-xs font-medium transition-colors ${
-                                  roleLocked
-                                    ? 'bg-subtle border-line-strong text-fg-muted cursor-not-allowed'
-                                    : 'bg-canvas border-line-strong text-fg cursor-pointer hover:border-line-strong'
-                                }`}
-                              >
-                                {OPERATIONAL_ROLES.map((r) => (
-                                  <option key={r} value={r}>
-                                    {formatRoleLabel(r)}
-                                  </option>
-                                ))}
-                              </select>
-                              {roleLocked ? (
-                                <Lock className="w-3 h-3 text-fg-muted pointer-events-none absolute right-2" />
-                              ) : (
-                                <ChevronDown className="w-3.5 h-3.5 text-fg-muted pointer-events-none absolute right-2" />
-                              )}
+                      return (
+                        <tr
+                          key={row.id_usuario}
+                          className="hover:bg-subtle/60 transition-colors"
+                        >
+                          <td className="py-2.5 px-5">
+                            <div className="font-medium text-fg ">
+                              {row.nombre_completo}
                             </div>
-                          )}
-                        </td>
-
-                        <td className="py-2.5 px-4">
-                          {row.obrasAsignadas.length === 0 ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-info-bg text-accent text-[11px] font-medium">
-                              -
-                            </span>
-                          ) : (
-                            <div className="flex flex-wrap gap-1.5">
-                              {row.obrasAsignadas.map((obra) => (
-                                <span
-                                  key={obra}
-                                  className="inline-flex items-center px-2 py-0.5 rounded bg-info-bg text-accent text-[11px] font-medium"
-                                >
-                                  {obra}
-                                </span>
-                              ))}
+                            <div className="text-[10px] text-fg-muted font-mono">
+                              ID #{row.id_usuario}
                             </div>
-                          )}
-                        </td>
+                          </td>
 
-                        <td className="py-2.5 px-4">
-                          {row.rol === 'ADMINISTRADOR' ? (
-                            <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-ok-bg text-ok-fg text-[11px] font-semibold">
-                              Activo
-                            </span>
-                          ) : (
-                            <div
-                              className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
-                                isActive
-                                  ? 'bg-ok-bg text-ok-fg '
-                                  : 'bg-danger-bg text-danger-fg '
-                              }`}
-                            >
-                              <span>{isActive ? 'Activo' : 'Suspendido'}</span>
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={isActive}
-                                aria-label={`Cambiar estatus de ${row.nombre}`}
-                                disabled={isCurrentAdmin}
-                                onClick={() => handleToggleStatus(row)}
-                                className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${
-                                  isActive
-                                    ? 'bg-ok-solid justify-end'
-                                    : 'bg-rose-300 justify-start'
-                                } ${
-                                  isCurrentAdmin
-                                    ? 'opacity-50 cursor-not-allowed'
-                                    : 'cursor-pointer'
-                                }`}
-                              >
-                                <span className="w-3 h-3 rounded-full bg-surface block" />
-                              </button>
-                            </div>
-                          )}
-                        </td>
+                          <td className="py-2.5 px-4 text-fg-muted ">
+                            {row.correo}
+                          </td>
 
-                        <td className="py-2.5 px-5 text-right relative">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOpenMenuUserId((prev) =>
-                                prev === row.id ? null : row.id
-                              )
-                            }
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-line-strong bg-surface hover:bg-subtle text-[11px] font-medium text-fg-soft cursor-pointer"
-                          >
-                            <span>Acciones</span>
-                            <ChevronDown
-                              className={`w-3 h-3 text-fg-muted transition-transform ${
-                                isMenuOpen ? 'rotate-180' : ''
-                              }`}
-                            />
-                          </button>
-
-                          {isMenuOpen && (
-                            <div className="absolute right-5 mt-1 w-48 bg-surface border border-line-strong rounded-lg shadow-lg py-1 z-30 text-left text-xs">
-                              {row.rol !== 'ADMINISTRADOR' && !isCurrentAdmin ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleStatus(row)}
-                                  className={`w-full text-left px-3 py-1.5 hover:bg-subtle  cursor-pointer font-medium ${
-                                    isActive
-                                      ? 'text-danger-fg '
-                                      : 'text-ok-fg '
+                          <td className="py-2.5 px-4">
+                            {isRowAdmin ? (
+                              <span className="font-semibold text-fg ">
+                                Administrador
+                              </span>
+                            ) : (
+                              <div className="relative inline-flex items-center w-44">
+                                <select
+                                  aria-label={`Rol único de ${row.nombre_completo}`}
+                                  value={row.id_rol_usuario}
+                                  disabled={roleLocked}
+                                  onChange={(e) =>
+                                    void handleRoleChange(row, Number(e.target.value))
+                                  }
+                                  className={`w-full appearance-none rounded-md border px-2.5 py-1.5 pr-7 text-xs font-medium transition-colors ${
+                                    roleLocked
+                                      ? 'bg-subtle border-line-strong text-fg-muted cursor-not-allowed'
+                                      : 'bg-canvas border-line-strong text-fg cursor-pointer hover:border-line-strong'
                                   }`}
                                 >
-                                  {isActive
-                                    ? 'Suspender cuenta (lógica)'
-                                    : 'Reactivar cuenta'}
-                                </button>
-                              ) : (
-                                <span className="block px-3 py-1.5 text-[11px] text-fg-muted">
-                                  Cuenta protegida
-                                </span>
-                              )}
+                                  {operationalRoles.map((r) => (
+                                    <option
+                                      key={r.id_rol_usuario}
+                                      value={r.id_rol_usuario}
+                                    >
+                                      {formatRoleLabel(r.nombre)}
+                                    </option>
+                                  ))}
+                                </select>
+                                {roleLocked ? (
+                                  <Lock className="w-3 h-3 text-fg-muted pointer-events-none absolute right-2" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5 text-fg-muted pointer-events-none absolute right-2" />
+                                )}
+                              </div>
+                            )}
+                          </td>
 
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenMenuUserId(null);
-                                  setActiveTab('vinculacion');
-                                }}
-                                className="w-full text-left px-3 py-1.5 text-fg-soft hover:bg-subtle cursor-pointer"
+                          <td className="py-2.5 px-4">
+                            {obrasUsuario.length === 0 ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded bg-info-bg text-accent text-[11px] font-medium">
+                                -
+                              </span>
+                            ) : (
+                              <div className="flex flex-wrap gap-1.5">
+                                {obrasUsuario.map((obraLabel) => (
+                                  <span
+                                    key={obraLabel}
+                                    className="inline-flex items-center px-2 py-0.5 rounded bg-info-bg text-accent text-[11px] font-medium"
+                                  >
+                                    {obraLabel}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-2.5 px-4">
+                            {isRowAdmin && row.activo ? (
+                              <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-ok-bg text-ok-fg text-[11px] font-semibold">
+                                Activo
+                              </span>
+                            ) : (
+                              <div
+                                className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+                                  row.activo
+                                    ? 'bg-ok-bg text-ok-fg '
+                                    : 'bg-danger-bg text-danger-fg '
+                                }`}
                               >
-                                Gestionar obras asignadas
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                                <span>{row.activo ? 'Activo' : 'Suspendido'}</span>
+                                {row.activo && !isCurrentAdmin && (
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={row.activo}
+                                    aria-label={`Suspender cuenta de ${row.nombre_completo}`}
+                                    disabled={isBusy}
+                                    onClick={() => void handleSuspendUser(row)}
+                                    className="w-7 h-4 rounded-full p-0.5 transition-colors flex items-center bg-ok-solid justify-end cursor-pointer disabled:opacity-50"
+                                  >
+                                    <span className="w-3 h-3 rounded-full bg-surface block" />
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-2.5 px-5 text-right relative">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                setOpenMenuUserId((prev) =>
+                                  prev === row.id_usuario ? null : row.id_usuario
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-line-strong bg-surface hover:bg-subtle text-[11px] font-medium text-fg-soft cursor-pointer disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <>
+                                  <span>Acciones</span>
+                                  <ChevronDown
+                                    className={`w-3 h-3 text-fg-muted transition-transform ${
+                                      isMenuOpen ? 'rotate-180' : ''
+                                    }`}
+                                  />
+                                </>
+                              )}
+                            </button>
+
+                            {isMenuOpen && (
+                              <div className="absolute right-5 mt-1 w-52 bg-surface border border-line-strong rounded-lg shadow-lg py-1 z-30 text-left text-xs">
+                                {row.activo && !isCurrentAdmin ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSuspendUser(row)}
+                                    className="w-full text-left px-3 py-1.5 hover:bg-subtle cursor-pointer font-medium text-danger-fg"
+                                  >
+                                    Suspender cuenta (lógica)
+                                  </button>
+                                ) : (
+                                  <span className="block px-3 py-1.5 text-[11px] text-fg-muted">
+                                    {isCurrentAdmin
+                                      ? 'Cuenta protegida (sesión actual)'
+                                      : 'Cuenta suspendida'}
+                                  </span>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuUserId(null);
+                                    setManualTab({
+                                      section: activeSubSection,
+                                      tab: 'vinculacion',
+                                    });
+                                  }}
+                                  className="w-full text-left px-3 py-1.5 text-fg-soft hover:bg-subtle cursor-pointer"
+                                >
+                                  Gestionar obras asignadas
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
             <div className="px-5 py-3.5 border-t border-line flex items-center justify-between text-xs text-fg-muted ">
               <span>
-                Mostrando 1–{Math.min(pageSize, filteredUsers.length)} de{' '}
-                {totalRegistrados} usuarios
+                Mostrando{' '}
+                {filteredUsers.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}–
+                {Math.min(currentPage * pageSize, filteredUsers.length)} de{' '}
+                {filteredUsers.length} usuarios
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={page === 1}
+                  disabled={currentPage <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                   className="px-3 py-1.5 rounded-md border border-line-strong text-fg-muted disabled:opacity-50 cursor-pointer"
                 >
@@ -479,8 +648,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPage((p) => p + 1)}
-                  className="px-3 py-1.5 rounded-md border border-line-strong text-fg-soft hover:bg-subtle cursor-pointer"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-3 py-1.5 rounded-md border border-line-strong text-fg-soft hover:bg-subtle disabled:opacity-50 cursor-pointer"
                 >
                   Siguiente
                 </button>
@@ -498,32 +668,41 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
               </span>
             </div>
 
-            <div className="divide-y divide-line text-xs">
-              {logs.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="py-2.5 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4"
-                >
-                  <span className="w-44 text-[11px] text-fg-muted shrink-0">
-                    {entry.fechaHora}
-                  </span>
-                  <span className="w-44 font-medium text-fg shrink-0">
-                    {entry.actor}
-                  </span>
-                  <span className="w-28 font-medium text-fg-soft shrink-0">
-                    {entry.accion}
-                  </span>
-                  <span className="flex-1 text-fg-muted ">
-                    {entry.detalle}
-                  </span>
-                </div>
-              ))}
-            </div>
+            {logs.length === 0 ? (
+              <p className="text-xs text-fg-muted py-2">
+                Sin registros de auditoría recientes.
+              </p>
+            ) : (
+              <div className="divide-y divide-line text-xs">
+                {logs.map((entry) => (
+                  <div
+                    key={entry.id_log}
+                    className="py-2.5 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4"
+                  >
+                    <span className="w-44 text-[11px] text-fg-muted shrink-0 font-mono">
+                      {formatUtcDate(entry.fecha_inicio)}
+                    </span>
+                    <span className="w-44 font-medium text-fg shrink-0">
+                      {userNameMap.get(entry.id_usuario) ?? `Usuario #${entry.id_usuario}`}
+                    </span>
+                    <span className="w-28 font-mono text-[11px] text-fg-soft shrink-0">
+                      Acción #{entry.id_accion}
+                    </span>
+                    <span className="flex-1 text-fg-muted ">
+                      {entry.id_obra
+                        ? obraNameMap.get(entry.id_obra) ?? `Obra #${entry.id_obra}`
+                        : 'GLOBAL'}{' '}
+                      · IP {entry.ip_origen ?? 'N/D'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div className="pt-1 flex items-center gap-1.5 text-[11px] text-fg-muted">
               <Info className="w-3.5 h-3.5 shrink-0" />
               <span>
-                Esta vista muestra registros inmutables de la trazabilidad del sistema.
+                Esta vista muestra registros inmutables consultados directamente de auditoría.
               </span>
             </div>
           </div>
@@ -536,21 +715,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
 
       <CreateUserModal
         open={createUserModalOpen}
-        existingEmails={users.map((u) => u.correo)}
+        roles={roles}
         onClose={() => setCreateUserModalOpen(false)}
-        onCreateUser={(newUserData) => {
-          const created: AdminUserRecord = {
-            ...newUserData,
-            id: Date.now(),
-          };
-          setUsers((prev) => [created, ...prev]);
-          appendAuditLog(
-            'Crear',
-            `Cuenta de usuario para ${created.nombre} (${created.rol})`
+        onUserCreated={async (created) => {
+          setFeedbackSuccess(
+            `Usuario "${created.nombre_completo}" registrado correctamente (ID #${created.id_usuario}).`
           );
-          }}
-          />
+          await loadAccountsData();
+        }}
+      />
     </div>
   );
 };
-

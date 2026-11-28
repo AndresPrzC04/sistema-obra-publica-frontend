@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard,
   HardHat,
@@ -23,6 +23,10 @@ import {
 import { useAuth, type Appearance } from '../../context/AuthContext';
 import { useObra } from '../../context/ObraContext';
 import { StatusBadge } from '../common/StatusBadge';
+import {
+  estimacionesService,
+  type AlertaPlazoRevisionPublic,
+} from '../../services/estimaciones.service';
 
 
 interface AppLayoutProps {
@@ -50,41 +54,73 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   children,
 }) => {
   const { user, appearance, setAppearance, highContrast, setHighContrast, logout } = useAuth();
-  const { obras, selectedObra} = useObra();
+  const { idObra, obras, selectedObra } = useObra();
   const [accOpen, setAccOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [dismissedAlerts, setDismissedAlertsIds] = useState<string[]>([]);
+  const [alertasPlazo, setAlertasPlazo] = useState<AlertaPlazoRevisionPublic[]>([]);
 
   const isAdmin = user?.rol === 'ADMINISTRADOR';
   const isDirectivo = user?.rol === 'DIRECTIVO';
 
+  useEffect(() => {
+    const canFetchPlazoAlerts = Boolean(
+      user &&
+        idObra !== null &&
+        ['SUPERVISOR', 'RESIDENTE', 'DIRECTIVO', 'ADMINISTRADOR'].includes(user.rol)
+    );
+    if (!canFetchPlazoAlerts || idObra === null) {
+      return;
+    }
+
+    let cancelled = false;
+    const fetchAlerts = async () => {
+      try {
+        const data = await estimacionesService.getAlertasPlazo15Dias(idObra);
+        if (!cancelled) {
+          setAlertasPlazo(data);
+        }
+      } catch {
+        if (!cancelled) {
+          setAlertasPlazo([]);
+        }
+      }
+    };
+
+    void fetchAlerts();
+    return () => {
+      cancelled = true;
+    };
+  }, [idObra, user]);
+
   const systemAlerts = useMemo(() => {
     const vacantes = obras
-    .filter((o) => o.estado === 'ALERTA_VACANTE_OPERATIVA')
-    .map((o) => ({
-      id: `vac-${o.id}`,
-      urgent: true,
-      title: `Vacante operativa en obra ${o.id}`,
-      detail: `Requiere suplente de ${o.vacanteRol ?? 'personal operativo'} (RN-ADM-03.4).`,
-    }));
-
-    return [
-      ...vacantes,
-      {
-        id: 'plazo-est-06',
+      .filter((o) => o.estado === 'ALERTA_VACANTE_OPERATIVA')
+      .map((o) => ({
+        id: `vac-${o.id}`,
         urgent: true,
-        title: 'Plazo de revisión · Estimación N.° 06',
-        detail: 'Dia 12 de 15 naturales para dictmen de Supervisión (RF-SUP-06).',
-      },
-      {
-        id: 'lab-ter-008',
-        urgent: false,
-        title: 'Control de calidad · Concepto TER-008',
-        detail: 'Ensayo de compactación registrado en Supervisión (RN-SUP-03.3).',
-      },
-    ].filter((a) => !dismissedAlerts.includes(a.id));
-  }, [obras, dismissedAlerts]);
+        title: `Vacante operativa en obra ${o.id}`,
+        detail: `Requiere suplente de ${o.vacanteRol ?? 'personal operativo'} (RN-ADM-03.4).`,
+      }));
+
+    const plazoItems =
+      idObra !== null
+        ? alertasPlazo.map((a) => ({
+            id: `plazo-${a.id_revision}-${a.id_estimacion}`,
+            urgent:
+              a.dias_restantes_plazo_15 <= 5 ||
+              a.nivel_alerta.toUpperCase() !== 'NORMAL',
+            title: `Plazo de revisión · Estimación N.º ${String(a.numero_estimacion).padStart(
+              2,
+              '0'
+            )} (${a.nivel_alerta})`,
+            detail: a.mensaje,
+          }))
+        : [];
+
+    return [...vacantes, ...plazoItems].filter((a) => !dismissedAlerts.includes(a.id));
+  }, [obras, alertasPlazo, idObra, dismissedAlerts]);
 
   if (!user) return null;
 
