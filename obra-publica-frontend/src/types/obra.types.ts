@@ -44,6 +44,37 @@ export interface ObraResumen {
   presupuestoTotal: number;
 }
 
+export interface ObraPortfolioItem {
+  id: string;
+  idObra?: number;
+  contrato: string;
+  nombre: string;
+  ubicacion: string;
+  contratista: string;
+  estado:
+    | ObraStatus
+    | 'ACTIVO'
+    | 'SUSPENDIDO'
+    | 'BORRADOR'
+    | 'ENVIADO'
+    | 'FIRMADO'
+    | 'EN_REVISION'
+    | 'RECHAZADA'
+    | 'APROBADA'
+    | 'AUTORIZADA_PAGO'
+    | 'LIQUIDADA';
+  vacanteRol?: string;
+  avanceFisico: number;      // Avance físico real validado
+  avanceProgramado: number;  // Avance físico programado contractual
+  avanceFinanciero: number;  // Avance financiero ejercido/pagado
+  fechaInicio?: string;      // YYYY-MM-DD
+  fechaFinIso?: string;      // YYYY-MM-DD
+  fechaTermino: string;
+  presupuestoTotal?: number;
+  montoLabel: string;
+  asignados: string[];
+}
+
 export interface ContratistaRecord {
   id: string;
   rfc: string;

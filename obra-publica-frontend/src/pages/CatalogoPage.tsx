@@ -1,14 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   Plus,
-  Lock,
-  Unlock,
   ShieldAlert,
   FilePlus2,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   BookMarked,
   X,
   FileSpreadsheet,
@@ -16,29 +12,31 @@ import {
   Pencil,
   Calendar,
   Download,
+  Loader2,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useObra } from '../context/ObraContext';
-import {
-  CATALOGO_PARAMETRICO_PDF,
-  PARTIDAS_CONSTRUCTIVAS,
-  calcularAvanceProgramadoAFecha,
-  calcularAvanceProgramadoConcepto,
-  calcularCostosUnitarios,
-  type CatalogoConcepto,
-  type PartidaId,
-} from '../mocks/catalogoParametrico.mock';
 import { validarArchivoExcel } from '../utils/businessRules';
 import {
   downloadCatalogoTemplateCsv,
-  parseCatalogoExcelFile,
+  importarCatalogoMaestroExcel,
+  importarConceptosObraExcel,
 } from '../utils/excelImport';
 import { FileDropzone } from '../components/common/FileDropzone';
-import { ConfirmActionModal } from '../components/common/ConfirmActionModal';
-
-export type { CatalogoConcepto };
-
-const FECHA_CORTE_CATALOGO = '2024-10-14';
+import { SatFirmaModal, type SatFirmaPayload } from '../components/common/SatFirmaModal';
+import { useToast } from '../components/common/ToastProvider';
+import {
+  obrasService,
+  type BackendConceptoMaestro,
+  type BackendConceptoObra,
+  type BackendImportacionExcelObra,
+  type BackendResumenPresupuestoObra,
+} from '../services/obras.service';
+import {
+  adminService,
+  type BackendUnidadMedida,
+} from '../services/admin.service';
 
 const formatMXN = (amount: number) =>
   new Intl.NumberFormat('es-MX', {
@@ -55,497 +53,533 @@ function blockNegativeKey(e: React.KeyboardEvent<HTMLInputElement>) {
 
 export const CatalogoPage: React.FC = () => {
   const { user } = useAuth();
-  const {
-    selectedObra,
-    selectedObraMontoContrato,
-    selectedConceptos: conceptos,
-    addConceptoToSelectedObra,
-    updateConceptoInSelectedObra,
-    importConceptosToSelectedObra,
-    autorizarAdicionalConcepto,
-  } = useObra();
+  const { selectedObra, hasSelectedObra, selectedObraMontoContrato } = useObra();
+  const { notifySuccess, notifyError } = useToast();
 
-  const [lineaBaseCongelada, setLineaBaseCongelada] = useState(false);
-  const [search, setSearch] = useState('');
-  const [tipoFilter, setTipoFilter] = useState<'TODOS' | 'ORDINARIO' | 'EXTRAORDINARIO'>('TODOS');
-  const [partidaFilter, setPartidaFilter] = useState<string>('TODAS');
-  const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
-
-  // Modal alta / edición ordinaria
-  const [showAddOrdModal, setShowAddOrdModal] = useState(false);
-  const [editingOriginalClave, setEditingOriginalClave] = useState<string | null>(null);
-  const [selectedTemplateClave, setSelectedTemplateClave] = useState('');
-  const [ordForm, setOrdForm] = useState({
-    partidaId: '1.0' as PartidaId,
-    clave: '',
-    descripcion: '',
-    alcancesTexto: '',
-    unidad: 'm²',
-    cantidad: '',
-    costoMateriales: '',
-    costoInstalacion: '',
-    indirectosPct: '28',
-    fecha_inicio_programada: selectedObra.fechaInicio ?? '2024-05-06',
-    fecha_fin_programada: selectedObra.fechaFinIso ?? '2024-12-20',
-  });
-
-  // Modal extraordinario (Residente - RF-RES-04)
-  const [showAddExtModal, setShowAddExtModal] = useState(false);
-  const [extForm, setExtForm] = useState({
-    partidaId: '2.0' as PartidaId,
-    clave: '',
-    descripcion: '',
-    alcancesTexto: '',
-    unidad: 'm²',
-    cantidad: '',
-    costoMateriales: '',
-    costoInstalacion: '',
-    indirectosPct: '28',
-    fecha_inicio_programada: '2024-10-15',
-    fecha_fin_programada: selectedObra.fechaFinIso ?? '2024-12-20',
-  });
-  const [apuFiles, setApuFiles] = useState<File[]>([]);
-  const [confirmExtSign, setConfirmExtSign] = useState(false);
-
-  // Modal cantidad adicional (Residente - RN-RES-02.1)
-  const [adicionalTarget, setAdicionalTarget] = useState<CatalogoConcepto | null>(null);
-  const [adicionalDelta, setAdicionalDelta] = useState('');
-
-  // Modal importar Excel (.xlsx)
-  const [showImportModal, setShowImportModal] = useState(false);
-  const [excelDragging, setExcelDragging] = useState(false);
-  const [excelFileName, setExcelFileName] = useState<string | null>(null);
-  const [excelParsed, setExcelParsed] = useState<CatalogoConcepto[]>([]);
-  const [excelWarnings, setExcelWarnings] = useState<string[]>([]);
-  const [excelError, setExcelError] = useState<string | null>(null);
-  const [excelParsing, setExcelParsing] = useState(false);
-  const excelInputRef = useRef<HTMLInputElement | null>(null);
+  const idObraNum = useMemo(() => {
+    const id = selectedObra.idObra ?? Number(selectedObra.id);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  }, [selectedObra.id, selectedObra.idObra]);
 
   const isSuperintendente = user?.rol === 'SUPERINTENDENTE';
   const isResidente = user?.rol === 'RESIDENTE';
-  const canEditConcept = isResidente || (isSuperintendente && !lineaBaseCongelada);
-  const canImportExcel = isResidente || (isSuperintendente && !lineaBaseCongelada);
+  const isAdmin = user?.rol === 'ADMINISTRADOR';
+  const isDirectivo = user?.rol === 'DIRECTIVO';
 
-  const toggleExpand = (clave: string) => {
-    setExpandedKeys((prev) =>
-      prev.includes(clave) ? prev.filter((k) => k !== clave) : [...prev, clave]
-    );
-  };
+  const canManageBaseConcept = !isDirectivo && (isSuperintendente || isAdmin);
+  const canImportObraExcel = !isDirectivo && (isSuperintendente || isAdmin);
+  const canImportMaestroExcel = !isDirectivo && (isAdmin || isResidente);
+  const canInjectExtraordinario = !isDirectivo && isResidente;
 
-  // Totales financieros del catálogo (Costo Directo vs Precio Unitario)
-  const totalesPresupuesto = useMemo(() => {
-    let importeOrdinarioPU = 0;
-    let totalCD = 0;
-    let totalPU = 0;
+  const [conceptos, setConceptos] = useState<BackendConceptoObra[]>([]);
+  const [resumenPartidas, setResumenPartidas] =
+    useState<BackendResumenPresupuestoObra | null>(null);
+  const [catalogoMaestro, setCatalogoMaestro] = useState<BackendConceptoMaestro[]>([]);
+  const [unidades, setUnidades] = useState<BackendUnidadMedida[]>([]);
+  const [loading, setLoading] = useState(true);
 
-    for (const c of conceptos) {
-      const volTotal = c.cantidadPresupuestada + c.cantidadAdicionalAutorizada;
-      totalCD += volTotal * c.costoDirecto;
-      totalPU += volTotal * c.precioUnitario;
-      if (c.tipo === 'ORDINARIO') {
-        importeOrdinarioPU += c.cantidadPresupuestada * c.precioUnitario;
-      }
+  const [search, setSearch] = useState('');
+  const [partidaFilter, setPartidaFilter] = useState<string>('TODAS');
+  const [tipoFilter, setTipoFilter] = useState<'TODOS' | 'ORDINARIO' | 'EXTRAORDINARIO'>('TODOS');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  // Modal crear / editar concepto ordinario (POST /obras/{id}/catalogo y PATCH /conceptos/{id_obra_concepto})
+  const [showOrdModal, setShowOrdModal] = useState(false);
+  const [editingConcept, setEditingConcept] = useState<BackendConceptoObra | null>(null);
+  const [selectedMaestroId, setSelectedMaestroId] = useState('');
+  const [savingOrd, setSavingOrd] = useState(false);
+  const [ordFieldErrors, setOrdFieldErrors] = useState<Record<string, string>>({});
+  const [ordForm, setOrdForm] = useState({
+    partida: 'GENERAL',
+    subpartida: 'GENERAL',
+    clave_concepto: '',
+    descripcion: '',
+    id_unidad: '',
+    cantidad_presupuestada: '',
+    precio_unitario: '',
+    fecha_inicio_programada: '',
+    fecha_fin_programada: '',
+  });
+
+  // Modal extraordinario (Residente - POST /obras-contratos/conceptos/extraordinarios/upload)
+  const [showExtModal, setShowExtModal] = useState(false);
+  const [extFieldErrors, setExtFieldErrors] = useState<Record<string, string>>({});
+  const [extForm, setExtForm] = useState({
+    partida: 'EXTRAORDINARIOS',
+    subpartida: 'EXTRAORDINARIOS',
+    clave_concepto: '',
+    descripcion: '',
+    id_unidad: '',
+    cantidad_presupuestada: '',
+    precio_unitario: '',
+    fecha_inicio_programada: '',
+    fecha_fin_programada: '',
+  });
+  const [apuFiles, setApuFiles] = useState<File[]>([]);
+  const [confirmExtSign, setConfirmExtSign] = useState(false);
+  const [savingExt, setSavingExt] = useState(false);
+
+  // Modal importar Excel (.xlsx) contra FastAPI (FormData + apiUpload)
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importTarget, setImportTarget] = useState<'obra' | 'maestro'>('obra');
+  const [importHoja, setImportHoja] = useState('');
+  const [selectedExcelFile, setSelectedExcelFile] = useState<File | null>(null);
+  const [excelDragging, setExcelDragging] = useState(false);
+  const [excelUploading, setExcelUploading] = useState(false);
+  const [excelError, setExcelError] = useState<string | null>(null);
+  const [lastImportStats, setLastImportStats] = useState<BackendImportacionExcelObra | null>(null);
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadCatalogoData = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const [maestroList, unidadesList, conceptosList, resumen] = await Promise.all([
+        obrasService.listCatalogoMaestro({ limit: 200 }).catch(() => [] as BackendConceptoMaestro[]),
+        adminService.listUnidadesMedida().catch(() => [] as BackendUnidadMedida[]),
+        idObraNum
+          ? obrasService.listConceptosObra(idObraNum)
+          : Promise.resolve([] as BackendConceptoObra[]),
+        idObraNum
+          ? obrasService
+              .getResumenPartidasObra(idObraNum)
+              .catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      setCatalogoMaestro(maestroList);
+      setUnidades(unidadesList);
+      setConceptos(conceptosList);
+      setResumenPartidas(resumen);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo consultar el catálogo de conceptos desde el servidor.'
+      );
+    } finally {
+      setLoading(false);
     }
+  }, [idObraNum]);
 
-    return { importeOrdinarioPU, totalCD, totalPU };
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      obrasService.listCatalogoMaestro({ limit: 200 }).catch(() => [] as BackendConceptoMaestro[]),
+      adminService.listUnidadesMedida().catch(() => [] as BackendUnidadMedida[]),
+      idObraNum
+        ? obrasService.listConceptosObra(idObraNum)
+        : Promise.resolve([] as BackendConceptoObra[]),
+      idObraNum
+        ? obrasService.getResumenPartidasObra(idObraNum).catch(() => null)
+        : Promise.resolve(null),
+    ])
+      .then(([maestroList, unidadesList, conceptosList, resumen]) => {
+        if (cancelled) return;
+        setCatalogoMaestro(maestroList);
+        setUnidades(unidadesList);
+        setConceptos(conceptosList);
+        setResumenPartidas(resumen);
+        setErrorMsg(null);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : 'No se pudo consultar el catálogo de conceptos desde el servidor.'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [idObraNum]);
+
+  const unidadesById = useMemo(() => {
+    const map: Record<number, BackendUnidadMedida> = {};
+    for (const u of unidades) map[u.id_unidad] = u;
+    return map;
+  }, [unidades]);
+
+  const partidasDisponibles = useMemo(() => {
+    const names = new Set<string>();
+    for (const c of conceptos) names.add(c.partida);
+    return Array.from(names).sort();
   }, [conceptos]);
 
-  const avanceProgramadoGlobal = useMemo(
-    () => calcularAvanceProgramadoAFecha(conceptos, FECHA_CORTE_CATALOGO),
-    [conceptos]
-  );
+  const totalCalculado = useMemo(() => {
+    if (resumenPartidas) {
+      return Number(resumenPartidas.total_presupuesto_calculado ?? 0);
+    }
+    return conceptos.reduce((acc, c) => {
+      const vol =
+        Number(c.cantidad_presupuestada ?? 0) + Number(c.cantidad_adicional_autorizada ?? 0);
+      return acc + vol * Number(c.precio_unitario ?? 0);
+    }, 0);
+  }, [resumenPartidas, conceptos]);
 
-  const porcentajeAsignado = Math.min(
-    100,
-    (totalesPresupuesto.importeOrdinarioPU / selectedObraMontoContrato) * 100
-  );
+  const presupuestoTope = resumenPartidas
+    ? Number(resumenPartidas.presupuesto_tope_obra ?? 0)
+    : selectedObraMontoContrato;
 
-  // Conceptos filtrados y agrupados por partida
-  const filtered = useMemo(() => {
+  const saldoDisponible = resumenPartidas
+    ? Number(resumenPartidas.saldo_disponible_catalogo ?? 0)
+    : Math.max(0, presupuestoTope - totalCalculado);
+
+  const porcentajeAsignado =
+    presupuestoTope > 0 ? Math.min(100, (totalCalculado / presupuestoTope) * 100) : 0;
+
+  const filteredConceptos = useMemo(() => {
     const q = search.trim().toLowerCase();
     return conceptos.filter((c) => {
-      if (tipoFilter !== 'TODOS' && c.tipo !== tipoFilter) return false;
-      if (partidaFilter !== 'TODAS' && c.partidaId !== partidaFilter) return false;
+      const isExt = Boolean(c.dictamen_apu_url || c.autorizado_por_residente);
+      if (tipoFilter === 'EXTRAORDINARIO' && !isExt) return false;
+      if (tipoFilter === 'ORDINARIO' && isExt) return false;
+      if (partidaFilter !== 'TODAS' && c.partida !== partidaFilter) return false;
       if (!q) return true;
+      const unitLabel = unidadesById[c.id_unidad]?.clave ?? '';
       return (
-        c.clave.toLowerCase().includes(q) ||
+        c.clave_concepto.toLowerCase().includes(q) ||
         c.descripcion.toLowerCase().includes(q) ||
-        c.unidad.toLowerCase().includes(q) ||
-        c.fecha_inicio_programada.includes(q) ||
-        c.fecha_fin_programada.includes(q) ||
-        c.alcances.some((a) => a.toLowerCase().includes(q))
+        c.partida.toLowerCase().includes(q) ||
+        c.subpartida.toLowerCase().includes(q) ||
+        unitLabel.toLowerCase().includes(q) ||
+        (c.fecha_inicio_programada ?? '').includes(q) ||
+        (c.fecha_fin_programada ?? '').includes(q)
       );
     });
-  }, [conceptos, search, tipoFilter, partidaFilter]);
+  }, [conceptos, search, partidaFilter, tipoFilter, unidadesById]);
 
   const groupedByPartida = useMemo(() => {
-    return PARTIDAS_CONSTRUCTIVAS.map((partida) => {
-      const items = filtered.filter((c) => c.partidaId === partida.id);
-      const subtotalCD = items.reduce(
-        (acc, c) =>
-          acc + (c.cantidadPresupuestada + c.cantidadAdicionalAutorizada) * c.costoDirecto,
-        0
-      );
-      const subtotalPU = items.reduce(
-        (acc, c) =>
-          acc + (c.cantidadPresupuestada + c.cantidadAdicionalAutorizada) * c.precioUnitario,
-        0
-      );
-      const incidenciaPct =
-        totalesPresupuesto.totalPU > 0
-          ? (subtotalPU / totalesPresupuesto.totalPU) * 100
-          : 0;
-
-      return { partida, items, subtotalCD, subtotalPU, incidenciaPct };
-    }).filter((group) => group.items.length > 0);
-  }, [filtered, totalesPresupuesto.totalPU]);
-
-  // Cálculos en vivo para los modales
-  const ordCalc = useMemo(
-    () =>
-      calcularCostosUnitarios(
-        Number(ordForm.costoMateriales || 0),
-        Number(ordForm.costoInstalacion || 0),
-        Number(ordForm.indirectosPct || 0)
-      ),
-    [ordForm.costoMateriales, ordForm.costoInstalacion, ordForm.indirectosPct]
-  );
-
-  const extCalc = useMemo(
-    () =>
-      calcularCostosUnitarios(
-        Number(extForm.costoMateriales || 0),
-        Number(extForm.costoInstalacion || 0),
-        Number(extForm.indirectosPct || 0)
-      ),
-    [extForm.costoMateriales, extForm.costoInstalacion, extForm.indirectosPct]
-  );
+    const groups = new Map<string, BackendConceptoObra[]>();
+    for (const c of filteredConceptos) {
+      const current = groups.get(c.partida) ?? [];
+      current.push(c);
+      groups.set(c.partida, current);
+    }
+    return Array.from(groups.entries()).map(([partida, items]) => {
+      const subtotal = items.reduce((acc, c) => {
+        const vol =
+          Number(c.cantidad_presupuestada ?? 0) + Number(c.cantidad_adicional_autorizada ?? 0);
+        return acc + vol * Number(c.precio_unitario ?? 0);
+      }, 0);
+      const incidenciaPct = totalCalculado > 0 ? (subtotal / totalCalculado) * 100 : 0;
+      return { partida, items, subtotal, incidenciaPct };
+    });
+  }, [filteredConceptos, totalCalculado]);
 
   const openCreateOrdModal = () => {
     setErrorMsg(null);
-    setEditingOriginalClave(null);
-    setSelectedTemplateClave('');
+    setOrdFieldErrors({});
+    setEditingConcept(null);
+    setSelectedMaestroId('');
     setOrdForm({
-      partidaId: '1.0',
-      clave: '',
+      partida: 'GENERAL',
+      subpartida: 'GENERAL',
+      clave_concepto: '',
       descripcion: '',
-      alcancesTexto: '',
-      unidad: 'm²',
-      cantidad: '',
-      costoMateriales: '',
-      costoInstalacion: '',
-      indirectosPct: '28',
-      fecha_inicio_programada: selectedObra.fechaInicio ?? '2024-05-06',
-      fecha_fin_programada: selectedObra.fechaFinIso ?? '2024-12-20',
+      id_unidad: unidades[0] ? String(unidades[0].id_unidad) : '',
+      cantidad_presupuestada: '',
+      precio_unitario: '',
+      fecha_inicio_programada: selectedObra.fechaInicio ?? '',
+      fecha_fin_programada: selectedObra.fechaFinIso ?? '',
     });
-    setShowAddOrdModal(true);
+    setShowOrdModal(true);
   };
 
-  const openEditConceptModal = (c: CatalogoConcepto) => {
+  const openEditConceptModal = (c: BackendConceptoObra) => {
     setErrorMsg(null);
-    setEditingOriginalClave(c.clave);
-    setSelectedTemplateClave('');
+    setOrdFieldErrors({});
+    setEditingConcept(c);
+    setSelectedMaestroId(String(c.id_concepto_maestro));
     setOrdForm({
-      partidaId: c.partidaId,
-      clave: c.clave,
+      partida: c.partida,
+      subpartida: c.subpartida,
+      clave_concepto: c.clave_concepto,
       descripcion: c.descripcion,
-      alcancesTexto: c.alcances.join('\n'),
-      unidad: c.unidad,
-      cantidad: String(c.cantidadPresupuestada),
-      costoMateriales: String(c.costoMateriales),
-      costoInstalacion: String(c.costoInstalacion),
-      indirectosPct: String(c.indirectosPct),
-      fecha_inicio_programada: c.fecha_inicio_programada,
-      fecha_fin_programada: c.fecha_fin_programada,
+      id_unidad: String(c.id_unidad),
+      cantidad_presupuestada: String(c.cantidad_presupuestada),
+      precio_unitario: String(c.precio_unitario),
+      fecha_inicio_programada: c.fecha_inicio_programada ?? '',
+      fecha_fin_programada: c.fecha_fin_programada ?? '',
     });
-    setShowAddOrdModal(true);
+    setShowOrdModal(true);
   };
 
-  const handleSelectParametricTemplate = (clave: string) => {
-    setSelectedTemplateClave(clave);
-    const tpl = CATALOGO_PARAMETRICO_PDF.find((item) => item.clave === clave);
+  const handleSelectMaestroTemplate = (idStr: string) => {
+    setSelectedMaestroId(idStr);
+    const tpl = catalogoMaestro.find((m) => String(m.id_concepto_maestro) === idStr);
     if (!tpl) return;
     setOrdForm((prev) => ({
       ...prev,
-      partidaId: tpl.partidaId,
-      clave: tpl.clave,
-      descripcion: tpl.titulo,
-      alcancesTexto: tpl.alcances.join('\n'),
-      unidad: tpl.unidad,
-      costoMateriales: String(tpl.costoMateriales),
-      costoInstalacion: String(tpl.costoInstalacion),
-      indirectosPct: String(tpl.indirectosPct),
+      partida: tpl.partida,
+      subpartida: tpl.subpartida,
+      clave_concepto: tpl.clave_concepto,
+      descripcion: tpl.descripcion,
+      id_unidad: String(tpl.id_unidad),
+      precio_unitario:
+        tpl.precio_referencia !== null && tpl.precio_referencia !== undefined
+          ? String(tpl.precio_referencia)
+          : prev.precio_unitario,
     }));
   };
 
-  const handleSaveOrdinario = (e: React.FormEvent) => {
+  const handleSaveOrdinario = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    const isEditing = editingOriginalClave !== null;
-
-    if (!isEditing && lineaBaseCongelada) {
-      setErrorMsg(
-        'Catálogo congelado (RN-SUPT-01.3): no se pueden agregar conceptos ordinarios tras la apertura de obra.'
-      );
+    if (!idObraNum) {
+      setErrorMsg('Selecciona una obra válida antes de guardar conceptos.');
       return;
     }
 
-    const claveNorm = ordForm.clave.trim().toUpperCase();
-    const cantidad = Number(ordForm.cantidad);
+    const claveNorm = ordForm.clave_concepto.trim().toUpperCase();
+    const cantidad = Number(ordForm.cantidad_presupuestada);
+    const pu = Number(ordForm.precio_unitario);
+    const idUnidadNum = Number(ordForm.id_unidad);
 
-    if (!claveNorm || !ordForm.descripcion.trim() || cantidad <= 0 || ordCalc.precioUnitario <= 0) {
-      setErrorMsg(
-        'Completa clave, título, cantidad (> 0) y costos de Materiales / Instalación (> 0).'
-      );
-      return;
+    const errs: Record<string, string> = {};
+    if (!ordForm.partida.trim()) errs.partida = 'Captura la partida.';
+    if (!ordForm.subpartida.trim()) errs.subpartida = 'Captura la subpartida.';
+    if (!claveNorm) errs.clave_concepto = 'Captura la clave del concepto.';
+    if (!ordForm.descripcion.trim()) errs.descripcion = 'La descripción es obligatoria.';
+    if (!Number.isInteger(idUnidadNum) || idUnidadNum <= 0) {
+      errs.id_unidad = 'Selecciona una unidad de medida válida.';
     }
-
-    if (!ordForm.fecha_inicio_programada || !ordForm.fecha_fin_programada) {
-      setErrorMsg(
-        'Captura las fechas programadas (fecha_inicio_programada y fecha_fin_programada) del concepto.'
-      );
-      return;
+    if (ordForm.cantidad_presupuestada === '' || Number.isNaN(cantidad) || cantidad < 0) {
+      errs.cantidad_presupuestada = 'Captura una cantidad válida (≥ 0).';
     }
-
-    if (ordForm.fecha_fin_programada < ordForm.fecha_inicio_programada) {
-      setErrorMsg(
-        'La fecha de fin programada no puede ser anterior a la fecha de inicio programada.'
-      );
-      return;
+    if (ordForm.precio_unitario === '' || Number.isNaN(pu) || pu <= 0) {
+      errs.precio_unitario = 'El precio unitario debe ser mayor a $0.';
     }
-
-    const duplicateExists = conceptos.some(
-      (c) =>
-        c.clave.toUpperCase() === claveNorm &&
-        (!isEditing || c.clave.toUpperCase() !== editingOriginalClave.toUpperCase())
-    );
-    if (duplicateExists) {
-      setErrorMsg(
-        `Clave duplicada (RN-SUPT-01.2): el concepto "${claveNorm}" ya existe en esta obra.`
-      );
-      return;
-    }
-
-    const existingConcept = isEditing
-      ? conceptos.find((c) => c.clave === editingOriginalClave)
-      : undefined;
-
-    const existingImporte =
-      existingConcept && existingConcept.tipo === 'ORDINARIO'
-        ? existingConcept.cantidadPresupuestada * existingConcept.precioUnitario
-        : 0;
-    const nuevoImporte =
-      totalesPresupuesto.importeOrdinarioPU -
-      existingImporte +
-      cantidad * ordCalc.precioUnitario;
-
     if (
-      (!existingConcept || existingConcept.tipo === 'ORDINARIO') &&
-      nuevoImporte > selectedObraMontoContrato
+      ordForm.fecha_inicio_programada &&
+      ordForm.fecha_fin_programada &&
+      ordForm.fecha_fin_programada < ordForm.fecha_inicio_programada
     ) {
-      setErrorMsg(
-        `Tope presupuestal excedido (RN-SUPT-01.1): el acumulado (${formatMXN(
-          nuevoImporte
-        )}) rebasa el monto contratado (${formatMXN(selectedObraMontoContrato)}).`
-      );
-      return;
+      errs.fecha_fin_programada =
+        'La fecha fin no puede ser anterior a la fecha inicio programada.';
     }
+    setOrdFieldErrors(errs);
+    if (Object.keys(errs).length > 0) return;
 
-    const alcances = ordForm.alcancesTexto
-      .split('\n')
-      .map((line) => line.replace(/^[-•*]\s*/, '').trim())
-      .filter(Boolean);
+    setSavingOrd(true);
+    const opName = editingConcept ? 'Actualizar concepto de catálogo' : 'Agregar concepto de catálogo';
+    try {
+      if (editingConcept) {
+        await obrasService.updateConceptoObra(editingConcept.id_obra_concepto, {
+          id_unidad: idUnidadNum,
+          partida: ordForm.partida.trim() || 'GENERAL',
+          subpartida: ordForm.subpartida.trim() || 'GENERAL',
+          clave_concepto: claveNorm,
+          descripcion: ordForm.descripcion.trim(),
+          cantidad_presupuestada: cantidad,
+          precio_unitario: pu,
+          fecha_inicio_programada: ordForm.fecha_inicio_programada || null,
+          fecha_fin_programada: ordForm.fecha_fin_programada || null,
+        });
+        const msg = `Concepto ${claveNorm} actualizado correctamente en FastAPI.`;
+        setSuccessMsg(msg);
+        notifySuccess(opName, msg);
+      } else {
+        await obrasService.cargarCatalogoObra(idObraNum, [
+          {
+            id_obra: idObraNum,
+            id_concepto_maestro: selectedMaestroId ? Number(selectedMaestroId) : null,
+            id_unidad: idUnidadNum,
+            partida: ordForm.partida.trim() || 'GENERAL',
+            subpartida: ordForm.subpartida.trim() || 'GENERAL',
+            clave_concepto: claveNorm,
+            descripcion: ordForm.descripcion.trim(),
+            cantidad_presupuestada: cantidad,
+            precio_unitario: pu,
+            fecha_inicio_programada: ordForm.fecha_inicio_programada || null,
+            fecha_fin_programada: ordForm.fecha_fin_programada || null,
+          },
+        ]);
+        const msg = `Concepto ordinario ${claveNorm} agregado al catálogo de la obra.`;
+        setSuccessMsg(msg);
+        notifySuccess(opName, msg);
+      }
 
-    const conceptoPayload: CatalogoConcepto = {
-      clave: claveNorm,
-      partidaId: ordForm.partidaId,
-      descripcion: ordForm.descripcion.trim(),
-      alcances,
-      unidad: ordForm.unidad.trim() || 'm²',
-      cantidadPresupuestada: cantidad,
-      cantidadAdicionalAutorizada: existingConcept?.cantidadAdicionalAutorizada ?? 0,
-      cantidadEjecutada: existingConcept?.cantidadEjecutada ?? 0,
-      ...ordCalc,
-      fecha_inicio_programada: ordForm.fecha_inicio_programada,
-      fecha_fin_programada: ordForm.fecha_fin_programada,
-      tipo: existingConcept?.tipo ?? 'ORDINARIO',
-      autorizadoPorResidente: existingConcept?.autorizadoPorResidente,
-      dictamenApuNombre: existingConcept?.dictamenApuNombre,
-    };
-
-    if (isEditing && editingOriginalClave) {
-      updateConceptoInSelectedObra(editingOriginalClave, conceptoPayload);
-      setSuccessMsg(
-        `Concepto ${claveNorm} actualizado (${ordForm.fecha_inicio_programada} al ${ordForm.fecha_fin_programada}).`
-      );
-    } else {
-      addConceptoToSelectedObra(conceptoPayload);
-      setSuccessMsg(
-        `Concepto ordinario ${claveNorm} agregado con P.U. de ${formatMXN(
-          ordCalc.precioUnitario
-        )} y programa ${ordForm.fecha_inicio_programada} → ${ordForm.fecha_fin_programada}.`
-      );
+      setShowOrdModal(false);
+      setEditingConcept(null);
+      await loadCatalogoData();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo guardar el concepto en el servidor.';
+      setErrorMsg(msg);
+      notifyError(opName, msg);
+    } finally {
+      setSavingOrd(false);
     }
-
-    setEditingOriginalClave(null);
-    setSelectedTemplateClave('');
-    setShowAddOrdModal(false);
   };
 
   const handleRequestExtraordinario = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
-    const claveNorm = extForm.clave.trim().toUpperCase();
-    const cantidad = Number(extForm.cantidad);
+    const claveNorm = extForm.clave_concepto.trim().toUpperCase();
+    const cantidad = Number(extForm.cantidad_presupuestada);
+    const pu = Number(extForm.precio_unitario);
+    const idUnidadNum = Number(extForm.id_unidad);
 
-    if (!claveNorm || !extForm.descripcion.trim() || cantidad <= 0 || extCalc.precioUnitario <= 0) {
-      setErrorMsg('Completa todos los datos numéricos y descriptivos del concepto extraordinario.');
-      return;
+    const errs: Record<string, string> = {};
+    if (!claveNorm) errs.clave_concepto = 'Captura la clave del concepto extraordinario.';
+    if (!extForm.descripcion.trim()) errs.descripcion = 'La descripción es obligatoria.';
+    if (!Number.isInteger(idUnidadNum) || idUnidadNum <= 0) {
+      errs.id_unidad = 'Selecciona una unidad de medida válida.';
     }
-
-    if (!extForm.fecha_inicio_programada || !extForm.fecha_fin_programada) {
-      setErrorMsg('Captura las fechas programadas de inicio y fin para el concepto extraordinario.');
-      return;
+    if (extForm.cantidad_presupuestada === '' || Number.isNaN(cantidad) || cantidad <= 0) {
+      errs.cantidad_presupuestada = 'La cantidad debe ser mayor a 0.';
     }
-
-    if (extForm.fecha_fin_programada < extForm.fecha_inicio_programada) {
-      setErrorMsg('La fecha fin programada no puede ser anterior a la fecha inicio programada.');
-      return;
+    if (extForm.precio_unitario === '' || Number.isNaN(pu) || pu <= 0) {
+      errs.precio_unitario = 'El precio unitario debe ser mayor a $0.';
     }
-
-    if (conceptos.some((c) => c.clave.toUpperCase() === claveNorm)) {
-      setErrorMsg(`La clave "${claveNorm}" ya existe en el catálogo (RN-SUPT-01.2).`);
-      return;
+    if (
+      extForm.fecha_inicio_programada &&
+      extForm.fecha_fin_programada &&
+      extForm.fecha_fin_programada < extForm.fecha_inicio_programada
+    ) {
+      errs.fecha_fin_programada =
+        'La fecha fin no puede ser anterior a la fecha inicio programada.';
     }
-
     if (apuFiles.length === 0 || !apuFiles[0].name.toLowerCase().endsWith('.pdf')) {
-      setErrorMsg(
-        'Evidencia requerida (RN-RES-04.1): adjunta el dictamen técnico y APU en formato PDF (máx. 10 MB).'
-      );
-      return;
+      errs.apu = 'Evidencia requerida (RN-RES-04.1): adjunta el dictamen técnico APU en PDF.';
     }
+    setExtFieldErrors(errs);
+    if (Object.keys(errs).length > 0) return;
 
     setConfirmExtSign(true);
   };
 
-  const handleConfirmExtraordinarioSign = () => {
-    const claveNorm = extForm.clave.trim().toUpperCase();
-    const alcances = extForm.alcancesTexto
-      .split('\n')
-      .map((line) => line.replace(/^[-•*]\s*/, '').trim())
-      .filter(Boolean);
-
-    addConceptoToSelectedObra({
-      clave: claveNorm,
-      partidaId: extForm.partidaId,
-      descripcion: extForm.descripcion.trim(),
-      alcances,
-      unidad: extForm.unidad.trim() || 'm²',
-      cantidadPresupuestada: Number(extForm.cantidad),
-      cantidadAdicionalAutorizada: 0,
-      cantidadEjecutada: 0,
-      ...extCalc,
-      fecha_inicio_programada: extForm.fecha_inicio_programada,
-      fecha_fin_programada: extForm.fecha_fin_programada,
-      tipo: 'EXTRAORDINARIO',
-      autorizadoPorResidente: true,
-      dictamenApuNombre: apuFiles[0]?.name,
-    });
-
-    setConfirmExtSign(false);
-    setShowAddExtModal(false);
-    setExtForm({
-      partidaId: '2.0',
-      clave: '',
-      descripcion: '',
-      alcancesTexto: '',
-      unidad: 'm²',
-      cantidad: '',
-      costoMateriales: '',
-      costoInstalacion: '',
-      indirectosPct: '28',
-      fecha_inicio_programada: '2024-10-15',
-      fecha_fin_programada: selectedObra.fechaFinIso ?? '2024-12-20',
-    });
-    setApuFiles([]);
-    setSuccessMsg(
-      `Concepto extraordinario ${claveNorm} autorizado con firma electrónica e inyectado en catálogo (RF-RES-04).`
-    );
-  };
-
-  const handleAutorizarAdicional = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!adicionalTarget) return;
-    const delta = Number(adicionalDelta);
-    if (Number.isNaN(delta) || delta <= 0) {
-      setErrorMsg('La cantidad adicional autorizada debe ser mayor a 0 (RN-RES-02.1).');
-      return;
+  const handleConfirmExtraordinarioSign = async (payload: SatFirmaPayload) => {
+    if (!idObraNum || !apuFiles[0]) {
+      throw new Error('Selecciona una obra válida y adjunta el dictamen técnico en PDF.');
     }
 
-    autorizarAdicionalConcepto(adicionalTarget.clave, delta);
-    setSuccessMsg(
-      `Se autorizaron +${delta} ${adicionalTarget.unidad} adicionales en ${adicionalTarget.clave} (RN-RES-02.1).`
-    );
-    setAdicionalTarget(null);
-    setAdicionalDelta('');
-  };
-
-  // --- Importación desde Excel (.xlsx / .csv) ---
-  const handleExcelFileSelected = async (file: File | undefined) => {
-    if (!file) return;
-    setExcelError(null);
-    setExcelWarnings([]);
-    setExcelParsed([]);
-    setExcelFileName(file.name);
-
-    const check = validarArchivoExcel(file);
-    if (!check.valido) {
-      setExcelError(check.error ?? 'Archivo no válido.');
-      return;
-    }
-
-    setExcelParsing(true);
+    setSavingExt(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const opName = 'Inyectar concepto extraordinario';
     try {
-      const result = await parseCatalogoExcelFile(file);
-      setExcelParsed(result.conceptos);
-      setExcelWarnings(result.warnings);
-      if (result.conceptos.length === 0) {
-        setExcelError(
-          'No se encontraron conceptos válidos en el archivo. Verifica encabezados: clave, partida, descripcion, unidad, cantidad, costo_materiales, costo_instalacion, fecha_inicio_programada, fecha_fin_programada.'
-        );
+      const formData = new FormData();
+      formData.append('id_obra', String(idObraNum));
+      formData.append('id_unidad', extForm.id_unidad);
+      formData.append('clave_concepto', extForm.clave_concepto.trim().toUpperCase());
+      formData.append('descripcion', extForm.descripcion.trim());
+      formData.append('cantidad_presupuestada', extForm.cantidad_presupuestada);
+      formData.append('precio_unitario', extForm.precio_unitario);
+      formData.append('correo_confirmacion', payload.correo_confirmacion);
+      formData.append('password_confirmacion', payload.password_confirmacion);
+      formData.append('archivo_dictamen', apuFiles[0]);
+      formData.append('partida', extForm.partida.trim() || 'EXTRAORDINARIOS');
+      formData.append('subpartida', extForm.subpartida.trim() || 'EXTRAORDINARIOS');
+      if (extForm.fecha_inicio_programada) {
+        formData.append('fecha_inicio_programada', extForm.fecha_inicio_programada);
       }
+      if (extForm.fecha_fin_programada) {
+        formData.append('fecha_fin_programada', extForm.fecha_fin_programada);
+      }
+
+      const created = await obrasService.createConceptoExtraordinarioUpload(formData);
+      setConfirmExtSign(false);
+      setShowExtModal(false);
+      setApuFiles([]);
+      setExtFieldErrors({});
+      setExtForm({
+        partida: 'EXTRAORDINARIOS',
+        subpartida: 'EXTRAORDINARIOS',
+        clave_concepto: '',
+        descripcion: '',
+        id_unidad: unidades[0] ? String(unidades[0].id_unidad) : '',
+        cantidad_presupuestada: '',
+        precio_unitario: '',
+        fecha_inicio_programada: '',
+        fecha_fin_programada: '',
+      });
+      const msg = `Concepto extraordinario ${created.clave_concepto} inyectado con dictamen PDF y firma SAT (RF-RES-04).`;
+      setSuccessMsg(msg);
+      notifySuccess(opName, msg);
+      await loadCatalogoData();
     } catch (err) {
-      setExcelError(
+      const msg =
         err instanceof Error
           ? err.message
-          : 'Error al procesar el archivo Excel (.xlsx).'
-      );
+          : 'No se pudo autorizar e inyectar el concepto extraordinario.';
+      notifyError(opName, msg);
+      throw err;
     } finally {
-      setExcelParsing(false);
-      if (excelInputRef.current) excelInputRef.current.value = '';
+      setSavingExt(false);
     }
   };
 
-  const handleConfirmExcelImport = () => {
-    if (excelParsed.length === 0) return;
-    const { added, updated } = importConceptosToSelectedObra(excelParsed);
-    setSuccessMsg(
-      `Importación completada desde "${excelFileName}": ${added} concepto(s) nuevo(s) y ${updated} actualizado(s) con fechas programadas.`
-    );
-    setShowImportModal(false);
-    setExcelParsed([]);
-    setExcelWarnings([]);
-    setExcelFileName(null);
+  // --- Importación Excel (.xlsx) directa a FastAPI ---
+  const handleSelectExcelFile = (file: File | undefined) => {
+    if (!file) return;
     setExcelError(null);
+    const check = validarArchivoExcel(file);
+    if (!check.valido) {
+      setExcelError(check.error ?? 'Archivo no válido (requiere .xlsx).');
+      return;
+    }
+    setSelectedExcelFile(file);
   };
 
-  const showActionColumn = isResidente || canEditConcept;
-  const totalColumns = showActionColumn ? 11 : 10;
+  const handleUploadExcelToBackend = async () => {
+    if (!selectedExcelFile) return;
+    setExcelError(null);
+    setExcelUploading(true);
+    setSuccessMsg(null);
+    try {
+      if (importTarget === 'obra') {
+        if (!idObraNum) {
+          throw new Error('Selecciona una obra válida para importar conceptos.');
+        }
+        const stats = await importarConceptosObraExcel(
+          idObraNum,
+          selectedExcelFile,
+          importHoja
+        );
+        setLastImportStats(stats);
+        const msg = `Importación Excel completada: ${stats.vinculados_a_obra} vinculados a obra · ${stats.reutilizados_maestro} reutilizados del catálogo maestro · ${stats.nuevos_en_maestro} nuevos en catálogo maestro.`;
+        setSuccessMsg(msg);
+        notifySuccess('Importar conceptos desde Excel', msg);
+      } else {
+        const imported = await importarCatalogoMaestroExcel(selectedExcelFile, importHoja);
+        setLastImportStats(null);
+        const msg = `Catálogo maestro actualizado desde Excel: ${imported.length} concepto(s) maestro(s) procesados.`;
+        setSuccessMsg(msg);
+        notifySuccess('Importar catálogo maestro Excel', msg);
+      }
+
+      setShowImportModal(false);
+      setSelectedExcelFile(null);
+      setImportHoja('');
+      if (excelInputRef.current) excelInputRef.current.value = '';
+      await loadCatalogoData();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo importar el archivo Excel (.xlsx) en el servidor.';
+      setExcelError(msg);
+      notifyError('Importar catálogo desde Excel', msg);
+    } finally {
+      setExcelUploading(false);
+    }
+  };
+
+  const showActionColumn = canManageBaseConcept;
 
   return (
     <div className="space-y-5">
@@ -553,7 +587,9 @@ export const CatalogoPage: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
-            Contrato {selectedObra.contrato} · Presupuesto por partidas, costos y fechas programadas
+            {hasSelectedObra
+              ? `Obra #${selectedObra.id} · Contrato ${selectedObra.contrato} · Presupuesto y fechas programadas`
+              : 'Catálogo de conceptos y catálogo maestro'}
           </p>
           <h1 className="text-2xl font-normal text-fg tracking-tight mt-0.5">
             Catálogo de conceptos
@@ -561,29 +597,24 @@ export const CatalogoPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isSuperintendente && (
-            <button
-              type="button"
-              onClick={() => setLineaBaseCongelada((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-line-strong bg-surface text-xs font-medium text-fg-soft cursor-pointer"
-            >
-              {lineaBaseCongelada ? (
-                <Lock className="w-3.5 h-3.5" />
-              ) : (
-                <Unlock className="w-3.5 h-3.5" />
-              )}
-              <span>{lineaBaseCongelada ? 'Línea base congelada' : 'Fase inicial (editable)'}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadCatalogoData()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-line-strong bg-surface hover:border-brand text-xs font-medium text-fg-soft cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Actualizar</span>
+          </button>
 
-          {canImportExcel && (
+          {(canImportObraExcel || canImportMaestroExcel) && (
             <button
               type="button"
               onClick={() => {
                 setExcelError(null);
-                setExcelWarnings([]);
-                setExcelParsed([]);
-                setExcelFileName(null);
+                setSelectedExcelFile(null);
+                setImportHoja('');
+                setImportTarget(canImportObraExcel ? 'obra' : 'maestro');
                 setShowImportModal(true);
               }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-line-strong bg-surface hover:border-brand text-xs font-semibold text-fg-soft cursor-pointer"
@@ -593,30 +624,39 @@ export const CatalogoPage: React.FC = () => {
             </button>
           )}
 
-          {isSuperintendente && (
+          {canManageBaseConcept && (
             <button
               type="button"
-              disabled={lineaBaseCongelada}
+              disabled={!idObraNum}
               onClick={openCreateOrdModal}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
-                lineaBaseCongelada
-                  ? 'bg-line text-fg-muted cursor-not-allowed'
-                  : 'bg-brand hover:bg-brand-hover text-white cursor-pointer'
-              }`}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Agregar concepto base</span>
             </button>
           )}
 
-          {isResidente && (
+          {canInjectExtraordinario && (
             <button
               type="button"
+              disabled={!idObraNum}
               onClick={() => {
                 setErrorMsg(null);
-                setShowAddExtModal(true);
+                setExtForm({
+                  partida: 'EXTRAORDINARIOS',
+                  subpartida: 'EXTRAORDINARIOS',
+                  clave_concepto: '',
+                  descripcion: '',
+                  id_unidad: unidades[0] ? String(unidades[0].id_unidad) : '',
+                  cantidad_presupuestada: '',
+                  precio_unitario: '',
+                  fecha_inicio_programada: selectedObra.fechaInicio ?? '',
+                  fecha_fin_programada: selectedObra.fechaFinIso ?? '',
+                });
+                setApuFiles([]);
+                setShowExtModal(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
             >
               <FilePlus2 className="w-4 h-4" />
               <span>Inyectar extraordinario (APU)</span>
@@ -625,23 +665,16 @@ export const CatalogoPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Tarjeta de control presupuestal + Avance Programado */}
+      {/* Resumen presupuestal desde GET /obras/{id}/conceptos/resumen-partidas */}
       <div className="bg-surface border border-line rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-fg">
-              Control de tope presupuestal (Catálogo Ordinario a P.U.)
-            </span>
-            {lineaBaseCongelada && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-subtle text-[10px] font-semibold text-fg-soft">
-                <Lock className="w-3 h-3" /> Inmutable tras apertura
-              </span>
-            )}
-          </div>
+          <span className="font-semibold text-fg">
+            Control de tope presupuestal ({resumenPartidas?.total_conceptos ?? conceptos.length}{' '}
+            conceptos)
+          </span>
           <span className="text-fg-soft">
-            <strong>{formatMXN(totalesPresupuesto.importeOrdinarioPU)}</strong> de{' '}
-            <strong>{formatMXN(selectedObraMontoContrato)}</strong> contratados (
-            {porcentajeAsignado.toFixed(1)}%)
+            <strong>{formatMXN(totalCalculado)}</strong> de{' '}
+            <strong>{formatMXN(presupuestoTope)}</strong> tope ({porcentajeAsignado.toFixed(1)}%)
           </span>
         </div>
 
@@ -654,27 +687,65 @@ export const CatalogoPage: React.FC = () => {
 
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-1 text-[11px]">
           <div className="p-2.5 rounded-lg bg-canvas border border-line">
-            <span className="text-fg-muted block">Total a Costo Directo (CD)</span>
-            <strong className="text-fg text-xs">{formatMXN(totalesPresupuesto.totalCD)}</strong>
+            <span className="text-fg-muted block">Total Presupuesto Calculado</span>
+            <strong className="text-accent text-xs">{formatMXN(totalCalculado)}</strong>
           </div>
           <div className="p-2.5 rounded-lg bg-canvas border border-line">
-            <span className="text-fg-muted block">Indirectos acumulados</span>
-            <strong className="text-fg text-xs">
-              {formatMXN(totalesPresupuesto.totalPU - totalesPresupuesto.totalCD)}
-            </strong>
+            <span className="text-fg-muted block">Presupuesto Tope Obra</span>
+            <strong className="text-fg text-xs">{formatMXN(presupuestoTope)}</strong>
           </div>
           <div className="p-2.5 rounded-lg bg-canvas border border-line">
-            <span className="text-fg-muted block">Total Presupuesto (P.U.)</span>
-            <strong className="text-accent text-xs">{formatMXN(totalesPresupuesto.totalPU)}</strong>
+            <span className="text-fg-muted block">Saldo Disponible Catálogo</span>
+            <strong className="text-ok-fg text-xs">{formatMXN(saldoDisponible)}</strong>
           </div>
           <div className="p-2.5 rounded-lg bg-canvas border border-line">
-            <span className="text-fg-muted block">
-              Avance Programado al {FECHA_CORTE_CATALOGO}
-            </span>
-            <strong className="text-ok-fg text-xs">{avanceProgramadoGlobal}%</strong>
+            <span className="text-fg-muted block">Catálogo Maestro Institucional</span>
+            <strong className="text-fg text-xs">{catalogoMaestro.length} concepto(s)</strong>
           </div>
         </div>
+
+        {resumenPartidas && resumenPartidas.partidas.length > 0 && (
+          <div className="pt-2 border-t border-line flex flex-wrap gap-2 text-[11px]">
+            {resumenPartidas.partidas.map((p) => (
+              <span
+                key={p.partida}
+                className="px-2.5 py-1 rounded-md bg-canvas border border-line text-fg-soft"
+              >
+                <strong>{p.partida}</strong> ({p.cantidad_conceptos}):{' '}
+                {formatMXN(Number(p.importe_subtotal))}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
+
+      {/* Resultado de última importación Excel */}
+      {lastImportStats && (
+        <div className="p-3.5 rounded-xl bg-info-bg/50 border border-info-line text-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="font-semibold text-fg">Resumen de importación Excel:</span>
+            <span>
+              Reutilizados del maestro:{' '}
+              <strong className="text-accent">{lastImportStats.reutilizados_maestro}</strong>
+            </span>
+            <span>
+              Nuevos en maestro:{' '}
+              <strong className="text-ok-fg">{lastImportStats.nuevos_en_maestro}</strong>
+            </span>
+            <span>
+              Vinculados a obra:{' '}
+              <strong className="text-fg">{lastImportStats.vinculados_a_obra}</strong>
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLastImportStats(null)}
+            className="underline text-fg-muted cursor-pointer"
+          >
+            Ocultar
+          </button>
+        </div>
+      )}
 
       {/* Alertas */}
       {errorMsg && (
@@ -712,7 +783,7 @@ export const CatalogoPage: React.FC = () => {
         </div>
       )}
 
-      {/* Filtros: Búsqueda + Partida + Tipo */}
+      {/* Filtros */}
       <div className="flex flex-col md:flex-row gap-3">
         <div className="relative flex-1 max-w-md">
           <Search className="w-4 h-4 text-fg-muted absolute left-3 top-1/2 -translate-y-1/2" />
@@ -720,7 +791,7 @@ export const CatalogoPage: React.FC = () => {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar por clave, concepto, fecha, alcance o unidad"
+            placeholder="Buscar por clave, concepto, partida, unidad o fecha"
             className="w-full pl-9 pr-3 py-2 text-xs rounded-lg bg-surface border border-line text-fg focus:border-brand"
           />
         </div>
@@ -732,9 +803,9 @@ export const CatalogoPage: React.FC = () => {
           className="px-3 py-2 text-xs rounded-lg bg-surface border border-line text-fg-soft cursor-pointer"
         >
           <option value="TODAS">Todas las partidas</option>
-          {PARTIDAS_CONSTRUCTIVAS.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.nombre}
+          {partidasDisponibles.map((p) => (
+            <option key={p} value={p}>
+              {p}
             </option>
           ))}
         </select>
@@ -753,71 +824,71 @@ export const CatalogoPage: React.FC = () => {
         </select>
       </div>
 
-      {/* Tabla agrupada por partidas con fechas programadas */}
+      {/* Tabla agrupada por partidas */}
       <div className="bg-surface border border-line rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-260 text-xs">
-            <thead>
-              <tr className="bg-canvas text-[10px] font-semibold uppercase text-fg-muted border-b border-line">
-                <th className="py-3 px-4">Clave</th>
-                <th className="py-3 px-3">Descripción del Ensamblado / Concepto</th>
-                <th className="py-3 px-2">Programa (Inicio – Fin)</th>
-                <th className="py-3 px-2">Uni.</th>
-                <th className="py-3 px-2 text-right">Cantidad (+Adic.)</th>
-                <th className="py-3 px-2 text-right">Ejecutado</th>
-                <th className="py-3 px-2 text-right">Costo Directo</th>
-                <th className="py-3 px-2 text-right">P.U. (+Ind.)</th>
-                <th className="py-3 px-3 text-right">Importe</th>
-                <th className="py-3 px-3 text-right">%</th>
-                {showActionColumn && <th className="py-3 px-4 text-right">Acciones</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {groupedByPartida.map(({ partida, items, subtotalCD, subtotalPU, incidenciaPct }) => (
-                <React.Fragment key={partida.id}>
-                  {/* Encabezado de partida */}
-                  <tr className="bg-subtle/70">
-                    <td
-                      colSpan={totalColumns}
-                      className="py-2 px-4 text-[11px] font-bold uppercase tracking-wide text-fg"
-                    >
-                      {partida.nombre}
-                    </td>
-                  </tr>
+        {loading ? (
+          <div className="p-10 flex flex-col items-center justify-center gap-2 text-xs text-fg-muted">
+            <Loader2 className="w-5 h-5 animate-spin text-accent" />
+            <span>Cargando catálogo de conceptos desde FastAPI...</span>
+          </div>
+        ) : !idObraNum ? (
+          <div className="p-10 text-center text-xs text-fg-muted">
+            Selecciona una obra en &quot;Mis Obras&quot; para consultar su catálogo de conceptos.
+          </div>
+        ) : groupedByPartida.length === 0 ? (
+          <div className="p-10 text-center text-xs text-fg-muted">
+            No hay conceptos registrados o que coincidan con los filtros actuales.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-240 text-xs">
+              <thead>
+                <tr className="bg-canvas text-[10px] font-semibold uppercase text-fg-muted border-b border-line">
+                  <th className="py-3 px-4">Clave</th>
+                  <th className="py-3 px-3">Concepto / Subpartida</th>
+                  <th className="py-3 px-2">Fechas Programadas</th>
+                  <th className="py-3 px-2">Unidad</th>
+                  <th className="py-3 px-2 text-right">Cantidad (+Adic.)</th>
+                  <th className="py-3 px-2 text-right">P.U.</th>
+                  <th className="py-3 px-3 text-right">Importe</th>
+                  <th className="py-3 px-3 text-right">%</th>
+                  {showActionColumn && <th className="py-3 px-4 text-right">Acciones</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {groupedByPartida.map(({ partida, items, subtotal, incidenciaPct }) => (
+                  <React.Fragment key={partida}>
+                    <tr className="bg-subtle/70">
+                      <td
+                        colSpan={showActionColumn ? 6 : 5}
+                        className="py-2 px-4 text-[11px] font-bold uppercase tracking-wide text-fg"
+                      >
+                        {partida} ({items.length})
+                      </td>
+                      <td className="py-2 px-3 text-right text-[11px] font-bold text-fg whitespace-nowrap">
+                        {formatMXN(subtotal)}
+                      </td>
+                      <td className="py-2 px-3 text-right text-[11px] font-semibold text-fg-muted">
+                        {incidenciaPct.toFixed(1)}%
+                      </td>
+                      {showActionColumn && <td />}
+                    </tr>
 
-                  {/* Filas de conceptos */}
-                  {items.map((c) => {
-                    const volTotal = c.cantidadPresupuestada + c.cantidadAdicionalAutorizada;
-                    const importe = volTotal * c.precioUnitario;
-                    const pctConcepto =
-                      totalesPresupuesto.totalPU > 0
-                        ? (importe / totalesPresupuesto.totalPU) * 100
-                        : 0;
-                    const pctProgConcepto = calcularAvanceProgramadoConcepto(
-                      c.fecha_inicio_programada,
-                      c.fecha_fin_programada,
-                      FECHA_CORTE_CATALOGO
-                    );
-                    const pctRealConcepto =
-                      volTotal > 0 ? Math.min(100, (c.cantidadEjecutada / volTotal) * 100) : 0;
-                    const isExpanded = expandedKeys.includes(c.clave);
+                    {items.map((c) => {
+                      const cantBase = Number(c.cantidad_presupuestada ?? 0);
+                      const cantAdic = Number(c.cantidad_adicional_autorizada ?? 0);
+                      const pu = Number(c.precio_unitario ?? 0);
+                      const importe = (cantBase + cantAdic) * pu;
+                      const pctConcepto =
+                        totalCalculado > 0 ? (importe / totalCalculado) * 100 : 0;
+                      const isExt = Boolean(c.dictamen_apu_url || c.autorizado_por_residente);
+                      const unitLabel =
+                        unidadesById[c.id_unidad]?.clave ?? `U#${c.id_unidad}`;
 
-                    return (
-                      <React.Fragment key={c.clave}>
-                        <tr className="hover:bg-subtle/50 transition-colors">
-                          <td className="py-3 px-4 whitespace-nowrap align-top">
-                            <button
-                              type="button"
-                              onClick={() => toggleExpand(c.clave)}
-                              className="inline-flex items-center gap-1.5 font-semibold text-accent hover:underline cursor-pointer"
-                            >
-                              {isExpanded ? (
-                                <ChevronDown className="w-3.5 h-3.5" />
-                              ) : (
-                                <ChevronRight className="w-3.5 h-3.5" />
-                              )}
-                              <span>{c.clave}</span>
-                            </button>
+                      return (
+                        <tr key={c.id_obra_concepto} className="hover:bg-subtle/50">
+                          <td className="py-3 px-4 whitespace-nowrap font-mono font-semibold text-accent align-top">
+                            {c.clave_concepto}
                           </td>
 
                           <td className="py-3 px-3 align-top">
@@ -825,65 +896,43 @@ export const CatalogoPage: React.FC = () => {
                               <span className="font-medium text-fg">{c.descripcion}</span>
                               <span
                                 className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
-                                  c.tipo === 'EXTRAORDINARIO'
+                                  isExt
                                     ? 'bg-warn-bg text-warn-fg'
                                     : 'bg-info-bg text-accent'
                                 }`}
                               >
-                                {c.tipo}
+                                {isExt ? 'EXTRAORDINARIO' : 'ORDINARIO'}
                               </span>
                             </div>
-                            <div className="flex flex-wrap items-center gap-3 mt-1 text-[10px] text-fg-muted">
-                              <button
-                                type="button"
-                                onClick={() => toggleExpand(c.clave)}
-                                className="text-accent hover:underline cursor-pointer"
-                              >
-                                {isExpanded
-                                  ? 'Ocultar alcances y matriz de costos'
-                                  : `Ver alcances (${c.alcances.length}) y matriz de costos`}
-                              </button>
-                              {c.dictamenApuNombre && <span>· APU: {c.dictamenApuNombre}</span>}
-                            </div>
+                            <p className="text-[10px] text-fg-muted mt-0.5">
+                              Subpartida: {c.subpartida}
+                              {c.dictamen_apu_url ? ` · APU: ${c.dictamen_apu_url}` : ''}
+                            </p>
                           </td>
 
                           <td className="py-3 px-2 whitespace-nowrap align-top">
                             <div className="inline-flex items-center gap-1 text-[11px] font-medium text-fg">
                               <Calendar className="w-3 h-3 text-accent shrink-0" />
-                              <span>{c.fecha_inicio_programada}</span>
+                              <span>{c.fecha_inicio_programada ?? 'Sin inicio'}</span>
                             </div>
                             <div className="text-[10px] text-fg-muted pl-4">
-                              al {c.fecha_fin_programada}
-                            </div>
-                            <div className="text-[10px] text-fg-muted pl-4 mt-0.5">
-                              Prog: <strong>{pctProgConcepto}%</strong> · Real:{' '}
-                              <strong className="text-accent">
-                                {pctRealConcepto.toFixed(0)}%
-                              </strong>
+                              al {c.fecha_fin_programada ?? 'Sin fin'}
                             </div>
                           </td>
 
-                          <td className="py-3 px-2 text-fg-muted align-top">{c.unidad}</td>
+                          <td className="py-3 px-2 text-fg-muted align-top">{unitLabel}</td>
 
                           <td className="py-3 px-2 text-right whitespace-nowrap align-top">
-                            <span>{c.cantidadPresupuestada.toLocaleString('es-MX')}</span>
-                            {c.cantidadAdicionalAutorizada > 0 && (
+                            <span>{cantBase.toLocaleString('es-MX')}</span>
+                            {cantAdic > 0 && (
                               <span className="ml-1 text-[10px] font-semibold text-ok-fg">
-                                (+{c.cantidadAdicionalAutorizada})
+                                (+{cantAdic.toLocaleString('es-MX')})
                               </span>
                             )}
                           </td>
 
-                          <td className="py-3 px-2 text-right align-top">
-                            {c.cantidadEjecutada.toLocaleString('es-MX')}
-                          </td>
-
-                          <td className="py-3 px-2 text-right whitespace-nowrap text-fg-muted align-top">
-                            {formatMXN(c.costoDirecto)}
-                          </td>
-
                           <td className="py-3 px-2 text-right whitespace-nowrap font-medium text-fg align-top">
-                            {formatMXN(c.precioUnitario)}
+                            {formatMXN(pu)}
                           </td>
 
                           <td className="py-3 px-3 text-right font-semibold whitespace-nowrap align-top">
@@ -896,191 +945,78 @@ export const CatalogoPage: React.FC = () => {
 
                           {showActionColumn && (
                             <td className="py-3 px-4 text-right align-top whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1.5">
-                                {canEditConcept && (
-                                  <button
-                                    type="button"
-                                    onClick={() => openEditConceptModal(c)}
-                                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-line-strong hover:border-brand text-[11px] font-medium text-fg-soft cursor-pointer"
-                                    title="Editar concepto y fechas programadas"
-                                  >
-                                    <Pencil className="w-3 h-3" />
-                                    <span>Editar</span>
-                                  </button>
-                                )}
-                                {isResidente && c.tipo === 'ORDINARIO' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setAdicionalTarget(c);
-                                      setAdicionalDelta('');
-                                    }}
-                                    className="px-2 py-1 rounded border border-line-strong hover:border-brand text-[11px] font-medium text-fg-soft cursor-pointer"
-                                  >
-                                    + Adic.
-                                  </button>
-                                )}
-                              </div>
+                              <button
+                                type="button"
+                                onClick={() => openEditConceptModal(c)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-line-strong hover:border-brand text-[11px] font-medium text-fg-soft cursor-pointer"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Editar</span>
+                              </button>
                             </td>
                           )}
                         </tr>
-
-                        {/* Panel expandible */}
-                        {isExpanded && (
-                          <tr className="bg-canvas/70">
-                            <td colSpan={totalColumns} className="px-6 py-4 space-y-3">
-                              <div className="grid grid-cols-1 lg:grid-cols-5 gap-3">
-                                <div className="lg:col-span-3 space-y-1.5">
-                                  <p className="text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
-                                    Especificaciones / Incluye:
-                                  </p>
-                                  {c.alcances.length > 0 ? (
-                                    <ul className="list-disc pl-4 space-y-1 text-[11px] text-fg-soft">
-                                      {c.alcances.map((item, idx) => (
-                                        <li key={idx}>{item}</li>
-                                      ))}
-                                    </ul>
-                                  ) : (
-                                    <p className="text-[11px] text-fg-muted">
-                                      Sin especificaciones adicionales registradas.
-                                    </p>
-                                  )}
-                                </div>
-
-                                <div className="lg:col-span-2 p-3 rounded-lg bg-surface border border-line space-y-1.5 text-[11px]">
-                                  <p className="text-[10px] font-semibold uppercase tracking-wider text-accent">
-                                    Integración del Precio Unitario
-                                  </p>
-                                  <div className="flex justify-between">
-                                    <span className="text-fg-muted">Materiales (Herr. y Eq.):</span>
-                                    <span>{formatMXN(c.costoMateriales)}</span>
-                                  </div>
-                                  <div className="flex justify-between">
-                                    <span className="text-fg-muted">Instalación (M. de Obra):</span>
-                                    <span>{formatMXN(c.costoInstalacion)}</span>
-                                  </div>
-                                  <div className="flex justify-between pt-1 border-t border-line font-medium">
-                                    <span>Costo Directo (Ⓒ):</span>
-                                    <span>{formatMXN(c.costoDirecto)}</span>
-                                  </div>
-                                  <div className="flex justify-between">
-                                    <span className="text-fg-muted">
-                                      Indirectos ({c.indirectosPct}% Ⓒ):
-                                    </span>
-                                    <span>{formatMXN(c.indirectosMonto)}</span>
-                                  </div>
-                                  <div className="flex justify-between pt-1 border-t border-line font-bold text-accent">
-                                    <span>Precio Unitario (Ⓒ):</span>
-                                    <span>{formatMXN(c.precioUnitario)}</span>
-                                  </div>
-                                </div>
-                              </div>
-                            </td>
-                          </tr>
-                        )}
-                      </React.Fragment>
-                    );
-                  })}
-
-                  {/* Subtotal por partida */}
-                  <tr className="bg-canvas/90 font-semibold text-[11px]">
-                    <td colSpan={6} className="py-2.5 px-4 text-right text-fg-soft uppercase">
-                      Total de {partida.nombre}:
-                    </td>
-                    <td className="py-2.5 px-2 text-right text-fg-muted whitespace-nowrap">
-                      {formatMXN(subtotalCD)}
-                    </td>
-                    <td className="py-2.5 px-2 text-right text-fg-muted">—</td>
-                    <td className="py-2.5 px-3 text-right text-fg whitespace-nowrap">
-                      {formatMXN(subtotalPU)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right text-accent whitespace-nowrap">
-                      {incidenciaPct.toFixed(1)}%
-                    </td>
-                    {showActionColumn && <td />}
-                  </tr>
-                </React.Fragment>
-              ))}
-
-              {/* Gran Total del Presupuesto */}
-              {groupedByPartida.length > 0 && (
-                <tr className="bg-info-bg/50 font-bold text-xs border-t-2 border-line">
-                  <td colSpan={6} className="py-3 px-4 text-right uppercase text-fg">
-                    Total general del catálogo visible:
-                  </td>
-                  <td className="py-3 px-2 text-right text-fg-soft whitespace-nowrap">
-                    {formatMXN(groupedByPartida.reduce((acc, g) => acc + g.subtotalCD, 0))}
-                  </td>
-                  <td className="py-3 px-2 text-right text-fg-muted">—</td>
-                  <td className="py-3 px-3 text-right text-accent whitespace-nowrap">
-                    {formatMXN(groupedByPartida.reduce((acc, g) => acc + g.subtotalPU, 0))}
-                  </td>
-                  <td className="py-3 px-3 text-right text-accent whitespace-nowrap">100.0%</td>
-                  {showActionColumn && <td />}
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+                      );
+                    })}
+                  </React.Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
-      {/* Modal: Alta / Edición de concepto (incluye fecha_inicio_programada y fecha_fin_programada) */}
-      {showAddOrdModal && (
+      {/* Modal: Alta / Edición de Concepto Ordinario */}
+      {showOrdModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setShowAddOrdModal(false)}
+          onClick={() => !savingOrd && setShowOrdModal(false)}
         >
           <form
-            onSubmit={handleSaveOrdinario}
+            onSubmit={(e) => void handleSaveOrdinario(e)}
             onClick={(e) => e.stopPropagation()}
-            className="bg-surface border border-line rounded-xl max-w-2xl w-full p-5 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto text-xs"
+            className="bg-surface border border-line rounded-xl max-w-2xl w-full p-5 space-y-3.5 shadow-2xl max-h-[92vh] overflow-y-auto text-xs"
           >
-            <div className="flex items-start justify-between gap-3 border-b border-line pb-3">
+            <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-fg">
-                  {editingOriginalClave
-                    ? `Editar concepto · ${editingOriginalClave}`
-                    : 'Nuevo concepto del catálogo original'}
+                  {editingConcept
+                    ? `Editar concepto ${editingConcept.clave_concepto}`
+                    : 'Agregar concepto al catálogo de obra'}
                 </h3>
                 <p className="text-[11px] text-fg-muted mt-0.5">
-                  Captura los datos técnicos, costos y fechas programadas (base del avance
-                  programado).
+                  {editingConcept
+                    ? 'Actualiza fechas programadas, cantidad o precio unitario previos al congelamiento (PATCH /conceptos/{id}).'
+                    : 'Vincula un concepto desde el Catálogo Maestro institucional o captura uno nuevo.'}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowAddOrdModal(false)}
+                disabled={savingOrd}
+                onClick={() => setShowOrdModal(false)}
                 className="p-1 text-fg-muted hover:text-fg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {!editingOriginalClave && (
+            {!editingConcept && catalogoMaestro.length > 0 && (
               <div className="p-3 rounded-lg bg-info-bg/40 border border-brand/30 space-y-1.5">
                 <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-accent">
                   <BookMarked className="w-3.5 h-3.5" />
-                  <span>Cargar plantilla desde Catálogo Paramétrico (PDF)</span>
+                  <span>Seleccionar desde Catálogo Maestro (GET /catalogo-maestro)</span>
                 </label>
                 <select
-                  value={selectedTemplateClave}
-                  onChange={(e) => handleSelectParametricTemplate(e.target.value)}
+                  value={selectedMaestroId}
+                  onChange={(e) => handleSelectMaestroTemplate(e.target.value)}
                   className="w-full px-3 py-2 text-xs rounded-lg border border-line-strong bg-surface cursor-pointer"
                 >
-                  <option value="">— Captura manual o selecciona un ensamblado base —</option>
-                  {PARTIDAS_CONSTRUCTIVAS.map((p) => {
-                    const items = CATALOGO_PARAMETRICO_PDF.filter((t) => t.partidaId === p.id);
-                    if (items.length === 0) return null;
-                    return (
-                      <optgroup key={p.id} label={p.nombre}>
-                        {items.map((tpl) => (
-                          <option key={tpl.clave} value={tpl.clave}>
-                            {tpl.clave} · {tpl.titulo} ({tpl.unidad})
-                          </option>
-                        ))}
-                      </optgroup>
-                    );
-                  })}
+                  <option value="">— Captura manual o elige concepto maestro —</option>
+                  {catalogoMaestro.map((m) => (
+                    <option key={m.id_concepto_maestro} value={String(m.id_concepto_maestro)}>
+                      {m.clave_concepto} · {m.descripcion.slice(0, 75)} ({m.unidad})
+                    </option>
+                  ))}
                 </select>
               </div>
             )}
@@ -1088,218 +1024,224 @@ export const CatalogoPage: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[10px] text-fg-muted mb-1">Partida *</label>
-                <select
-                  value={ordForm.partidaId}
-                  onChange={(e) =>
-                    setOrdForm({ ...ordForm, partidaId: e.target.value as PartidaId })
-                  }
-                  className="w-full px-2.5 py-2 rounded-lg border border-line-strong bg-canvas cursor-pointer"
-                >
-                  {PARTIDAS_CONSTRUCTIVAS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.nombre}
-                    </option>
-                  ))}
-                </select>
+                <input
+                  type="text"
+                  disabled={savingOrd}
+                  value={ordForm.partida}
+                  onChange={(e) => {
+                    setOrdForm({ ...ordForm, partida: e.target.value });
+                    setOrdFieldErrors((p) => ({ ...p, partida: '' }));
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+                />
+                {ordFieldErrors.partida && (
+                  <p className="text-[11px] text-danger-fg mt-1">{ordFieldErrors.partida}</p>
+                )}
+              </div>
+              <div>
+                <label className="block text-[10px] text-fg-muted mb-1">Subpartida *</label>
+                <input
+                  type="text"
+                  disabled={savingOrd}
+                  value={ordForm.subpartida}
+                  onChange={(e) => {
+                    setOrdForm({ ...ordForm, subpartida: e.target.value });
+                    setOrdFieldErrors((p) => ({ ...p, subpartida: '' }));
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+                />
+                {ordFieldErrors.subpartida && (
+                  <p className="text-[11px] text-danger-fg mt-1">{ordFieldErrors.subpartida}</p>
+                )}
               </div>
               <div>
                 <label className="block text-[10px] text-fg-muted mb-1">Clave *</label>
                 <input
                   type="text"
+                  disabled={savingOrd}
                   placeholder="Ej. E01-010"
-                  value={ordForm.clave}
-                  onChange={(e) => setOrdForm({ ...ordForm, clave: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+                  value={ordForm.clave_concepto}
+                  onChange={(e) => {
+                    setOrdForm({ ...ordForm, clave_concepto: e.target.value });
+                    setOrdFieldErrors((p) => ({ ...p, clave_concepto: '' }));
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas font-mono uppercase"
                 />
+                {ordFieldErrors.clave_concepto && (
+                  <p className="text-[11px] text-danger-fg mt-1">{ordFieldErrors.clave_concepto}</p>
+                )}
               </div>
+            </div>
+
+            <div>
+              <label className="block text-[10px] text-fg-muted mb-1">Descripción *</label>
+              <textarea
+                rows={2}
+                disabled={savingOrd}
+                value={ordForm.descripcion}
+                onChange={(e) => {
+                  setOrdForm({ ...ordForm, descripcion: e.target.value });
+                  setOrdFieldErrors((p) => ({ ...p, descripcion: '' }));
+                }}
+                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+              />
+              {ordFieldErrors.descripcion && (
+                <p className="text-[11px] text-danger-fg mt-1">{ordFieldErrors.descripcion}</p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[10px] text-fg-muted mb-1">Unidad *</label>
-                <input
-                  type="text"
-                  placeholder="m², m³, pza"
-                  value={ordForm.unidad}
-                  onChange={(e) => setOrdForm({ ...ordForm, unidad: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-                />
+                <select
+                  value={ordForm.id_unidad}
+                  disabled={savingOrd}
+                  onChange={(e) => {
+                    setOrdForm({ ...ordForm, id_unidad: e.target.value });
+                    setOrdFieldErrors((p) => ({ ...p, id_unidad: '' }));
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg border border-line-strong bg-canvas cursor-pointer"
+                >
+                  <option value="">Selecciona unidad</option>
+                  {unidades.map((u) => (
+                    <option key={u.id_unidad} value={String(u.id_unidad)}>
+                      {u.clave} · {u.nombre}
+                    </option>
+                  ))}
+                </select>
+                {ordFieldErrors.id_unidad && (
+                  <p className="text-[11px] text-danger-fg mt-1">{ordFieldErrors.id_unidad}</p>
+                )}
               </div>
-            </div>
-
-            <div>
-              <label className="block text-[10px] text-fg-muted mb-1">
-                Descripción del ensamblado / concepto *
-              </label>
-              <input
-                type="text"
-                placeholder="Título principal del concepto"
-                value={ordForm.descripcion}
-                onChange={(e) => setOrdForm({ ...ordForm, descripcion: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-              />
-            </div>
-
-            {/* Fechas programadas del concepto */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-info-bg/30 border border-info-line">
-              <div>
-                <label className="block text-[10px] font-semibold text-fg-soft mb-1">
-                  Fecha inicio programada (fecha_inicio_programada) *
-                </label>
-                <input
-                  type="date"
-                  value={ordForm.fecha_inicio_programada}
-                  onChange={(e) =>
-                    setOrdForm({ ...ordForm, fecha_inicio_programada: e.target.value })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-surface"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-fg-soft mb-1">
-                  Fecha fin programada (fecha_fin_programada) *
-                </label>
-                <input
-                  type="date"
-                  value={ordForm.fecha_fin_programada}
-                  onChange={(e) =>
-                    setOrdForm({ ...ordForm, fecha_fin_programada: e.target.value })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-surface"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-[10px] text-fg-muted mb-1">
-                Especificaciones / Alcances (una viñeta por línea)
-              </label>
-              <textarea
-                rows={3}
-                placeholder="- Limpieza y trazo&#10;- Excavación en cepa&#10;- Concreto f'c=200 kg/cm²"
-                value={ordForm.alcancesTexto}
-                onChange={(e) => setOrdForm({ ...ordForm, alcancesTexto: e.target.value })}
-                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div>
                 <label className="block text-[10px] text-fg-muted mb-1">Cantidad *</label>
                 <input
                   type="number"
                   min={0}
                   step="0.01"
-                  placeholder="0.00"
-                  value={ordForm.cantidad}
+                  disabled={savingOrd}
+                  value={ordForm.cantidad_presupuestada}
                   onKeyDown={blockNegativeKey}
-                  onChange={(e) => setOrdForm({ ...ordForm, cantidad: e.target.value })}
+                  onChange={(e) => {
+                    setOrdForm({ ...ordForm, cantidad_presupuestada: e.target.value });
+                    setOrdFieldErrors((p) => ({ ...p, cantidad_presupuestada: '' }));
+                  }}
                   className="w-full px-2.5 py-2 rounded-lg border border-line-strong bg-canvas"
                 />
+                {ordFieldErrors.cantidad_presupuestada && (
+                  <p className="text-[11px] text-danger-fg mt-1">
+                    {ordFieldErrors.cantidad_presupuestada}
+                  </p>
+                )}
               </div>
               <div>
-                <label className="block text-[10px] text-fg-muted mb-1">Materiales (Herr./Eq.)</label>
+                <label className="block text-[10px] text-fg-muted mb-1">Precio Unitario MXN *</label>
                 <input
                   type="number"
                   min={0}
                   step="0.01"
-                  placeholder="0.00"
-                  value={ordForm.costoMateriales}
+                  disabled={savingOrd}
+                  value={ordForm.precio_unitario}
                   onKeyDown={blockNegativeKey}
-                  onChange={(e) => setOrdForm({ ...ordForm, costoMateriales: e.target.value })}
+                  onChange={(e) => {
+                    setOrdForm({ ...ordForm, precio_unitario: e.target.value });
+                    setOrdFieldErrors((p) => ({ ...p, precio_unitario: '' }));
+                  }}
                   className="w-full px-2.5 py-2 rounded-lg border border-line-strong bg-canvas"
                 />
-              </div>
-              <div>
-                <label className="block text-[10px] text-fg-muted mb-1">Instalación (M. Obra)</label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  placeholder="0.00"
-                  value={ordForm.costoInstalacion}
-                  onKeyDown={blockNegativeKey}
-                  onChange={(e) => setOrdForm({ ...ordForm, costoInstalacion: e.target.value })}
-                  className="w-full px-2.5 py-2 rounded-lg border border-line-strong bg-canvas"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] text-fg-muted mb-1">Indirectos (%)</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  step="0.5"
-                  value={ordForm.indirectosPct}
-                  onKeyDown={blockNegativeKey}
-                  onChange={(e) => setOrdForm({ ...ordForm, indirectosPct: e.target.value })}
-                  className="w-full px-2.5 py-2 rounded-lg border border-line-strong bg-canvas"
-                />
+                {ordFieldErrors.precio_unitario && (
+                  <p className="text-[11px] text-danger-fg mt-1">
+                    {ordFieldErrors.precio_unitario}
+                  </p>
+                )}
               </div>
             </div>
 
-            <div className="p-3 rounded-lg bg-canvas border border-line grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-info-bg/30 border border-info-line">
               <div>
-                <span className="text-fg-muted block">Costo Directo (Ⓒ)</span>
-                <strong className="text-fg">{formatMXN(ordCalc.costoDirecto)}</strong>
+                <label className="block text-[10px] font-semibold text-fg-soft mb-1">
+                  Fecha inicio programada
+                </label>
+                <input
+                  type="date"
+                  disabled={savingOrd}
+                  value={ordForm.fecha_inicio_programada}
+                  onChange={(e) => {
+                    setOrdForm({ ...ordForm, fecha_inicio_programada: e.target.value });
+                    setOrdFieldErrors((p) => ({ ...p, fecha_fin_programada: '' }));
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-surface"
+                />
               </div>
               <div>
-                <span className="text-fg-muted block">Indirectos ({ordCalc.indirectosPct}% Ⓒ)</span>
-                <strong className="text-fg">{formatMXN(ordCalc.indirectosMonto)}</strong>
-              </div>
-              <div>
-                <span className="text-fg-muted block">Precio Unitario (Ⓒ)</span>
-                <strong className="text-accent">{formatMXN(ordCalc.precioUnitario)}</strong>
-              </div>
-              <div>
-                <span className="text-fg-muted block">Importe Total (Ⓒ)</span>
-                <strong className="text-ok-fg">
-                  {formatMXN(Number(ordForm.cantidad || 0) * ordCalc.precioUnitario)}
-                </strong>
+                <label className="block text-[10px] font-semibold text-fg-soft mb-1">
+                  Fecha fin programada
+                </label>
+                <input
+                  type="date"
+                  disabled={savingOrd}
+                  value={ordForm.fecha_fin_programada}
+                  onChange={(e) => {
+                    setOrdForm({ ...ordForm, fecha_fin_programada: e.target.value });
+                    setOrdFieldErrors((p) => ({ ...p, fecha_fin_programada: '' }));
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-surface"
+                />
+                {ordFieldErrors.fecha_fin_programada && (
+                  <p className="text-[11px] text-danger-fg mt-1">
+                    {ordFieldErrors.fecha_fin_programada}
+                  </p>
+                )}
               </div>
             </div>
 
             <div className="flex justify-end gap-2 pt-2 border-t border-line">
               <button
                 type="button"
-                onClick={() => setShowAddOrdModal(false)}
+                disabled={savingOrd}
+                onClick={() => setShowOrdModal(false)}
                 className="px-3 py-1.5 text-xs rounded-lg border border-line-strong cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
-                className="px-4 py-1.5 text-xs rounded-lg bg-brand hover:bg-brand-hover text-white font-semibold cursor-pointer"
+                disabled={savingOrd}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-60 text-white font-semibold cursor-pointer"
               >
-                {editingOriginalClave ? 'Guardar cambios' : 'Guardar concepto'}
+                {savingOrd && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{editingConcept ? 'Guardar cambios' : 'Guardar concepto'}</span>
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Modal: Importar catálogo desde Excel (.xlsx) */}
+      {/* Modal: Importar Excel (.xlsx) a FastAPI */}
       {showImportModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setShowImportModal(false)}
+          onClick={() => !excelUploading && setShowImportModal(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-surface border border-line rounded-xl max-w-3xl w-full p-5 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto text-xs"
+            className="bg-surface border border-line rounded-xl max-w-xl w-full p-5 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto text-xs"
           >
             <div className="flex items-start justify-between gap-3 border-b border-line pb-3">
               <div className="flex items-center gap-2">
                 <FileSpreadsheet className="w-5 h-5 text-ok-fg shrink-0" />
                 <div>
                   <h3 className="text-sm font-semibold text-fg">
-                    Importar Catálogo de Conceptos desde Excel (.xlsx)
+                    Importar Catálogo desde Excel (.xlsx)
                   </h3>
                   <p className="text-[11px] text-fg-muted mt-0.5">
-                    Carga masiva de conceptos incluyendo fecha_inicio_programada y
-                    fecha_fin_programada.
+                    Envía el libro Excel al backend FastAPI vía multipart/form-data.
                   </p>
                 </div>
               </div>
               <button
                 type="button"
+                disabled={excelUploading}
                 onClick={() => setShowImportModal(false)}
                 aria-label="Cerrar"
                 className="p-1 text-fg-muted hover:text-fg cursor-pointer"
@@ -1308,25 +1250,57 @@ export const CatalogoPage: React.FC = () => {
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-canvas border border-line text-[11px]">
-              <span className="text-fg-soft">
-                Columnas esperadas:{' '}
-                <code className="font-mono text-[10px]">
-                  clave, partida, descripcion, unidad, cantidad, costo_materiales,
-                  costo_instalacion, indirectos_pct, fecha_inicio_programada, fecha_fin_programada
-                </code>
-              </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                  Destino de importación
+                </label>
+                <select
+                  value={importTarget}
+                  disabled={excelUploading}
+                  onChange={(e) => setImportTarget(e.target.value as 'obra' | 'maestro')}
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas cursor-pointer"
+                >
+                  {canImportObraExcel && (
+                    <option value="obra">
+                      Catálogo de Obra #{idObraNum ?? '—'} (POST /obras/&#123;id&#125;/conceptos/importar-excel)
+                    </option>
+                  )}
+                  {canImportMaestroExcel && (
+                    <option value="maestro">
+                      Catálogo Maestro Global (POST /catalogo-maestro/importar-excel)
+                    </option>
+                  )}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                  Nombre de hoja (opcional)
+                </label>
+                <input
+                  type="text"
+                  disabled={excelUploading}
+                  value={importHoja}
+                  onChange={(e) => setImportHoja(e.target.value)}
+                  placeholder="Ej. M0448 (vacío = primera hoja)"
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 p-3 rounded-lg bg-canvas border border-line text-[11px]">
+              <span className="text-fg-soft">Formato requerido: Excel (.xlsx)</span>
               <button
                 type="button"
                 onClick={downloadCatalogoTemplateCsv}
                 className="inline-flex items-center gap-1 text-accent font-semibold hover:underline cursor-pointer shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Descargar plantilla</span>
+                <span>Plantilla de columnas</span>
               </button>
             </div>
 
-            {/* Dropzone Excel (.xlsx / .csv) */}
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -1336,7 +1310,7 @@ export const CatalogoPage: React.FC = () => {
               onDrop={(e) => {
                 e.preventDefault();
                 setExcelDragging(false);
-                void handleExcelFileSelected(e.dataTransfer.files?.[0]);
+                handleSelectExcelFile(e.dataTransfer.files?.[0]);
               }}
               onClick={() => excelInputRef.current?.click()}
               className={`rounded-xl border-2 border-dashed p-6 text-center transition-colors cursor-pointer ${
@@ -1348,20 +1322,18 @@ export const CatalogoPage: React.FC = () => {
               <input
                 ref={excelInputRef}
                 type="file"
-                accept=".xlsx,.csv"
-                onChange={(e) => void handleExcelFileSelected(e.target.files?.[0])}
+                accept=".xlsx"
+                onChange={(e) => handleSelectExcelFile(e.target.files?.[0])}
                 className="hidden"
               />
               <Upload className="w-7 h-7 text-ok-fg mx-auto mb-2" />
               <p className="text-xs font-semibold text-fg">
-                {excelParsing
-                  ? 'Procesando libro de Excel...'
-                  : excelFileName
-                  ? `Archivo seleccionado: ${excelFileName}`
+                {selectedExcelFile
+                  ? `Archivo listo: ${selectedExcelFile.name}`
                   : 'Arrastra tu archivo Excel (.xlsx) aquí o haz clic para seleccionar'}
               </p>
               <p className="text-[11px] text-fg-muted mt-1">
-                Formatos admitidos: Excel (.xlsx) y CSV (.csv) · Máx. 10 MB
+                El servidor procesará partidas, conceptos maestro y vinculación a obra.
               </p>
             </div>
 
@@ -1375,60 +1347,10 @@ export const CatalogoPage: React.FC = () => {
               </div>
             )}
 
-            {excelWarnings.length > 0 && (
-              <div className="p-3 rounded-lg bg-warn-bg border border-warn-line text-warn-fg space-y-1 text-[11px]">
-                <p className="font-semibold">Advertencias de validación ({excelWarnings.length}):</p>
-                <ul className="list-disc pl-4 space-y-0.5">
-                  {excelWarnings.slice(0, 5).map((w, i) => (
-                    <li key={i}>{w}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {excelParsed.length > 0 && (
-              <div className="space-y-2">
-                <p className="font-semibold text-ok-fg">
-                  Vista previa lista para importar: {excelParsed.length} concepto(s) válido(s)
-                </p>
-                <div className="overflow-x-auto border border-line rounded-lg max-h-56">
-                  <table className="w-full text-left border-collapse text-[11px]">
-                    <thead>
-                      <tr className="bg-canvas text-[10px] uppercase text-fg-muted border-b border-line">
-                        <th className="py-2 px-3">Clave</th>
-                        <th className="py-2 px-2">Partida</th>
-                        <th className="py-2 px-2">Descripción</th>
-                        <th className="py-2 px-2">Programa</th>
-                        <th className="py-2 px-2 text-right">Cant.</th>
-                        <th className="py-2 px-3 text-right">P.U.</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {excelParsed.map((item) => (
-                        <tr key={item.clave}>
-                          <td className="py-1.5 px-3 font-semibold text-accent">{item.clave}</td>
-                          <td className="py-1.5 px-2">{item.partidaId}</td>
-                          <td className="py-1.5 px-2 max-w-60 truncate">{item.descripcion}</td>
-                          <td className="py-1.5 px-2 whitespace-nowrap font-mono text-[10px]">
-                            {item.fecha_inicio_programada} → {item.fecha_fin_programada}
-                          </td>
-                          <td className="py-1.5 px-2 text-right">
-                            {item.cantidadPresupuestada} {item.unidad}
-                          </td>
-                          <td className="py-1.5 px-3 text-right font-medium">
-                            {formatMXN(item.precioUnitario)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
             <div className="flex justify-end gap-2 pt-2 border-t border-line">
               <button
                 type="button"
+                disabled={excelUploading}
                 onClick={() => setShowImportModal(false)}
                 className="px-3 py-1.5 rounded-lg border border-line-strong cursor-pointer"
               >
@@ -1436,249 +1358,251 @@ export const CatalogoPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                disabled={excelParsed.length === 0}
-                onClick={handleConfirmExcelImport}
-                className="px-4 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-40 text-white font-semibold cursor-pointer"
+                disabled={!selectedExcelFile || excelUploading}
+                onClick={() => void handleUploadExcelToBackend()}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-40 text-white font-semibold cursor-pointer"
               >
-                Importar {excelParsed.length} concepto(s)
+                {excelUploading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{excelUploading ? 'Importando...' : 'Subir e importar Excel'}</span>
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Modal: Inyectar concepto extraordinario (RF-RES-04) */}
-      {showAddExtModal && (
+      {/* Modal: Inyectar concepto extraordinario (Residente - RF-RES-04) */}
+      {showExtModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setShowAddExtModal(false)}
+          onClick={() => !savingExt && setShowExtModal(false)}
         >
           <form
             onSubmit={handleRequestExtraordinario}
             onClick={(e) => e.stopPropagation()}
             className="bg-surface border border-line rounded-xl max-w-2xl w-full p-5 space-y-3.5 shadow-2xl max-h-[92vh] overflow-y-auto text-xs"
           >
-            <h3 className="text-sm font-semibold text-fg">
-              Inyectar Concepto Extraordinario (RF-RES-04)
-            </h3>
-            <p className="text-[11px] text-fg-muted">
-              Requiere desglose de costos, fechas programadas, Análisis de Precio Unitario (APU)
-              en PDF y firma electrónica.
-            </p>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <select
-                value={extForm.partidaId}
-                onChange={(e) =>
-                  setExtForm({ ...extForm, partidaId: e.target.value as PartidaId })
-                }
-                className="px-2.5 py-2 rounded-lg border border-line-strong bg-canvas cursor-pointer"
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-fg">
+                  Inyectar Concepto Extraordinario (RF-RES-04)
+                </h3>
+                <p className="text-[11px] text-fg-muted mt-0.5">
+                  Envía dictamen técnico APU en PDF y credenciales SAT del Residente a
+                  POST /obras-contratos/conceptos/extraordinarios/upload.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingExt}
+                onClick={() => setShowExtModal(false)}
+                className="p-1 text-fg-muted hover:text-fg cursor-pointer"
               >
-                {PARTIDAS_CONSTRUCTIVAS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.nombre}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                placeholder="Clave (ej. EXT-001)"
-                value={extForm.clave}
-                onChange={(e) => setExtForm({ ...extForm, clave: e.target.value })}
-                className="px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-              />
-              <input
-                type="text"
-                placeholder="Unidad (m², m³, pza)"
-                value={extForm.unidad}
-                onChange={(e) => setExtForm({ ...extForm, unidad: e.target.value })}
-                className="px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-              />
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
-            <input
-              type="text"
-              placeholder="Descripción del trabajo no previsto"
-              value={extForm.descripcion}
-              onChange={(e) => setExtForm({ ...extForm, descripcion: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-            />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <input
+                type="text"
+                placeholder="Partida (ej. EXTRAORDINARIOS)"
+                value={extForm.partida}
+                onChange={(e) => setExtForm({ ...extForm, partida: e.target.value })}
+                className="px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+              />
+              <input
+                type="text"
+                placeholder="Subpartida"
+                value={extForm.subpartida}
+                onChange={(e) => setExtForm({ ...extForm, subpartida: e.target.value })}
+                className="px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+              />
+              <div>
+                <input
+                  type="text"
+                  placeholder="Clave (ej. EXT-001) *"
+                  value={extForm.clave_concepto}
+                  onChange={(e) => {
+                    setExtForm({ ...extForm, clave_concepto: e.target.value });
+                    setExtFieldErrors((p) => ({ ...p, clave_concepto: '' }));
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas font-mono uppercase"
+                />
+                {extFieldErrors.clave_concepto && (
+                  <p className="text-[11px] text-danger-fg mt-1">{extFieldErrors.clave_concepto}</p>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <input
+                type="text"
+                placeholder="Descripción del concepto extraordinario *"
+                value={extForm.descripcion}
+                onChange={(e) => {
+                  setExtForm({ ...extForm, descripcion: e.target.value });
+                  setExtFieldErrors((p) => ({ ...p, descripcion: '' }));
+                }}
+                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+              />
+              {extFieldErrors.descripcion && (
+                <p className="text-[11px] text-danger-fg mt-1">{extFieldErrors.descripcion}</p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <select
+                  value={extForm.id_unidad}
+                  onChange={(e) => {
+                    setExtForm({ ...extForm, id_unidad: e.target.value });
+                    setExtFieldErrors((p) => ({ ...p, id_unidad: '' }));
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg border border-line-strong bg-canvas cursor-pointer"
+                >
+                  <option value="">Unidad *</option>
+                  {unidades.map((u) => (
+                    <option key={u.id_unidad} value={String(u.id_unidad)}>
+                      {u.clave} · {u.nombre}
+                    </option>
+                  ))}
+                </select>
+                {extFieldErrors.id_unidad && (
+                  <p className="text-[11px] text-danger-fg mt-1">{extFieldErrors.id_unidad}</p>
+                )}
+              </div>
+              <div>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  placeholder="Cantidad *"
+                  value={extForm.cantidad_presupuestada}
+                  onKeyDown={blockNegativeKey}
+                  onChange={(e) => {
+                    setExtForm({ ...extForm, cantidad_presupuestada: e.target.value });
+                    setExtFieldErrors((p) => ({ ...p, cantidad_presupuestada: '' }));
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg border border-line-strong bg-canvas"
+                />
+                {extFieldErrors.cantidad_presupuestada && (
+                  <p className="text-[11px] text-danger-fg mt-1">
+                    {extFieldErrors.cantidad_presupuestada}
+                  </p>
+                )}
+              </div>
+              <div>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  placeholder="Precio Unitario MXN *"
+                  value={extForm.precio_unitario}
+                  onKeyDown={blockNegativeKey}
+                  onChange={(e) => {
+                    setExtForm({ ...extForm, precio_unitario: e.target.value });
+                    setExtFieldErrors((p) => ({ ...p, precio_unitario: '' }));
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg border border-line-strong bg-canvas"
+                />
+                {extFieldErrors.precio_unitario && (
+                  <p className="text-[11px] text-danger-fg mt-1">
+                    {extFieldErrors.precio_unitario}
+                  </p>
+                )}
+              </div>
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-info-bg/30 border border-info-line">
               <div>
                 <label className="block text-[10px] font-semibold text-fg-soft mb-1">
-                  Fecha inicio programada *
+                  Fecha inicio programada
                 </label>
                 <input
                   type="date"
                   value={extForm.fecha_inicio_programada}
-                  onChange={(e) =>
-                    setExtForm({ ...extForm, fecha_inicio_programada: e.target.value })
-                  }
+                  onChange={(e) => {
+                    setExtForm({ ...extForm, fecha_inicio_programada: e.target.value });
+                    setExtFieldErrors((p) => ({ ...p, fecha_fin_programada: '' }));
+                  }}
                   className="w-full px-3 py-2 rounded-lg border border-line-strong bg-surface"
                 />
               </div>
               <div>
                 <label className="block text-[10px] font-semibold text-fg-soft mb-1">
-                  Fecha fin programada *
+                  Fecha fin programada
                 </label>
                 <input
                   type="date"
                   value={extForm.fecha_fin_programada}
-                  onChange={(e) =>
-                    setExtForm({ ...extForm, fecha_fin_programada: e.target.value })
-                  }
+                  onChange={(e) => {
+                    setExtForm({ ...extForm, fecha_fin_programada: e.target.value });
+                    setExtFieldErrors((p) => ({ ...p, fecha_fin_programada: '' }));
+                  }}
                   className="w-full px-3 py-2 rounded-lg border border-line-strong bg-surface"
                 />
+                {extFieldErrors.fecha_fin_programada && (
+                  <p className="text-[11px] text-danger-fg mt-1">
+                    {extFieldErrors.fecha_fin_programada}
+                  </p>
+                )}
               </div>
             </div>
 
-            <textarea
-              rows={2}
-              placeholder="Alcances técnicos (una línea por especificación)"
-              value={extForm.alcancesTexto}
-              onChange={(e) => setExtForm({ ...extForm, alcancesTexto: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-            />
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                placeholder="Cantidad"
-                value={extForm.cantidad}
-                onKeyDown={blockNegativeKey}
-                onChange={(e) => setExtForm({ ...extForm, cantidad: e.target.value })}
-                className="px-2.5 py-2 rounded-lg border border-line-strong bg-canvas"
+            <div>
+              <FileDropzone
+                files={apuFiles}
+                onChange={(f) => {
+                  setApuFiles(f);
+                  setExtFieldErrors((p) => ({ ...p, apu: '' }));
+                }}
+                maxFiles={1}
+                accept=".pdf"
+                helperText="Adjunta el dictamen técnico y APU autorizado (PDF, máx. 10 MB) *"
               />
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                placeholder="Materiales"
-                value={extForm.costoMateriales}
-                onKeyDown={blockNegativeKey}
-                onChange={(e) => setExtForm({ ...extForm, costoMateriales: e.target.value })}
-                className="px-2.5 py-2 rounded-lg border border-line-strong bg-canvas"
-              />
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                placeholder="Instalación"
-                value={extForm.costoInstalacion}
-                onKeyDown={blockNegativeKey}
-                onChange={(e) => setExtForm({ ...extForm, costoInstalacion: e.target.value })}
-                className="px-2.5 py-2 rounded-lg border border-line-strong bg-canvas"
-              />
-              <input
-                type="number"
-                min={0}
-                max={100}
-                step="0.5"
-                placeholder="Indirectos %"
-                value={extForm.indirectosPct}
-                onKeyDown={blockNegativeKey}
-                onChange={(e) => setExtForm({ ...extForm, indirectosPct: e.target.value })}
-                className="px-2.5 py-2 rounded-lg border border-line-strong bg-canvas"
-              />
+              {extFieldErrors.apu && (
+                <p className="text-[11px] text-danger-fg mt-1">{extFieldErrors.apu}</p>
+              )}
             </div>
-
-            <div className="p-2.5 rounded-lg bg-canvas border border-line flex flex-wrap justify-between gap-2 text-[11px]">
-              <span>
-                Costo Directo: <strong>{formatMXN(extCalc.costoDirecto)}</strong>
-              </span>
-              <span>
-                P.U. Autorizado:{' '}
-                <strong className="text-accent">{formatMXN(extCalc.precioUnitario)}</strong>
-              </span>
-            </div>
-
-            <FileDropzone
-              files={apuFiles}
-              onChange={setApuFiles}
-              maxFiles={1}
-              accept=".pdf"
-              helperText="Adjunta el dictamen técnico y APU autorizado (PDF, máx. 10 MB)"
-            />
 
             <div className="flex justify-end gap-2 pt-2 border-t border-line">
               <button
                 type="button"
-                onClick={() => setShowAddExtModal(false)}
+                disabled={savingExt}
+                onClick={() => setShowExtModal(false)}
                 className="px-3 py-1.5 text-xs rounded-lg border border-line-strong cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
+                disabled={savingExt}
                 className="px-3.5 py-1.5 text-xs rounded-lg bg-brand text-white font-semibold cursor-pointer"
               >
-                Continuar a firma
+                Continuar a firma SAT
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Modal: Autorizar cantidad adicional (RN-RES-02.1) */}
-      {adicionalTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => setAdicionalTarget(null)}
-        >
-          <form
-            onSubmit={handleAutorizarAdicional}
-            onClick={(e) => e.stopPropagation()}
-            className="bg-surface border border-line rounded-xl max-w-sm w-full p-5 space-y-3 shadow-xl"
-          >
-            <h3 className="text-sm font-semibold text-fg">
-              Autorizar volumen adicional · {adicionalTarget.clave}
-            </h3>
-            <p className="text-[11px] text-fg-muted">
-              Habilita al Superintendente para cobrar excedentes al mismo P.U. (
-              {formatMXN(adicionalTarget.precioUnitario)}).
-            </p>
-            <input
-              type="number"
-              min={0}
-              step="0.01"
-              placeholder={`Cantidad adicional en ${adicionalTarget.unidad}`}
-              value={adicionalDelta}
-              onKeyDown={blockNegativeKey}
-              onChange={(e) => setAdicionalDelta(e.target.value)}
-              className="w-full px-3 py-2 text-xs rounded-lg border border-line-strong bg-canvas"
-            />
-            <div className="flex justify-end gap-2 pt-2 border-t border-line">
-              <button
-                type="button"
-                onClick={() => setAdicionalTarget(null)}
-                className="px-3 py-1.5 text-xs rounded-lg border border-line-strong cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                className="px-3.5 py-1.5 text-xs rounded-lg bg-brand text-white font-semibold cursor-pointer"
-              >
-                Autorizar volumen
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      <ConfirmActionModal
+      <SatFirmaModal
         open={confirmExtSign}
         title="Firmar inyección de concepto extraordinario"
-        description={`Se incorporará ${extForm.clave.toUpperCase()} al catálogo oficial con P.U. de ${formatMXN(
-          extCalc.precioUnitario
-        )} y dictamen ${apuFiles[0]?.name ?? 'PDF'}.`}
+        description={`Autoriza con tus credenciales SAT la incorporación del concepto extraordinario ${extForm.clave_concepto.toUpperCase()} con dictamen APU adjunto (RF-RES-04).`}
+        summaryItems={[
+          { label: 'Obra', value: `#${selectedObra.id} · ${selectedObra.nombre}` },
+          { label: 'Clave concepto', value: extForm.clave_concepto.trim().toUpperCase() || '—' },
+          {
+            label: 'Importe estimado',
+            value: formatMXN(
+              (Number(extForm.cantidad_presupuestada) || 0) * (Number(extForm.precio_unitario) || 0)
+            ),
+          },
+          { label: 'Dictamen APU', value: apuFiles[0]?.name ?? 'PDF adjunto' },
+        ]}
         confirmLabel="Autorizar y firmar"
-        requireSignature
-        onCancel={() => setConfirmExtSign(false)}
-        onConfirm={handleConfirmExtraordinarioSign}
+        onCancel={() => !savingExt && setConfirmExtSign(false)}
+        onSign={handleConfirmExtraordinarioSign}
       />
     </div>
   );

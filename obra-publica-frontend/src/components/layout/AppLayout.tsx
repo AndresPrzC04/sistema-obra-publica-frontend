@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard,
   HardHat,
@@ -21,6 +21,7 @@ import {
   Sun,
   Moon,
   ArrowUpRight,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth, type Appearance } from '../../context/AuthContext';
 import { useObra } from '../../context/ObraContext';
@@ -28,9 +29,9 @@ import {
   OPERATIONAL_SIGNER_ROLES,
   type OperationalRole,
   type SystemNotification,
-  type UserRole,
 } from '../../types/obra.types';
 import { StatusBadge } from '../common/StatusBadge';
+import { obrasService, type BackendAlertaInterna } from '../../services/obras.service';
 
 interface AppLayoutProps {
   activeSection: string;
@@ -43,7 +44,50 @@ const APPEARANCE_OPTIONS: readonly { id: Appearance; name: string; icon: typeof 
   { id: 'oscuro', name: 'Oscuro', icon: Moon },
 ];
 
-const FECHA_CORTE_ALERTAS = '2024-10-14';
+function mapBackendAlertSection(tipo: string, isAdmin: boolean): {
+  seccionDestino: string;
+  categoria: SystemNotification['categoria'];
+  titulo: string;
+} {
+  const upper = tipo.toUpperCase();
+  if (upper.includes('VACANTE')) {
+    return {
+      seccionDestino: isAdmin ? 'admin-obras' : 'mis-obras',
+      categoria: 'obra',
+      titulo: 'Vacante operativa detectada',
+    };
+  }
+  if (upper.includes('ESTIMACION') || upper.includes('PLAZO')) {
+    return {
+      seccionDestino: 'estimaciones',
+      categoria: 'estimaciones',
+      titulo: upper.includes('RECHAZ')
+        ? 'Estimación rechazada para subsanación'
+        : 'Alerta de plazo en estimación',
+    };
+  }
+  if (upper.includes('PRUEBA') || upper.includes('CALIDAD') || upper.includes('BITACORA')) {
+    return {
+      seccionDestino: 'bitacora',
+      categoria: 'bitacora',
+      titulo: upper.includes('PRUEBA')
+        ? 'Prueba de laboratorio rechazada'
+        : 'Pendiente en Bitácora',
+    };
+  }
+  if (upper.includes('PROGRAMA') || upper.includes('ATRASO') || upper.includes('ACTIVIDAD')) {
+    return {
+      seccionDestino: 'programa',
+      categoria: 'programa',
+      titulo: 'Atraso en programa de ejecución',
+    };
+  }
+  return {
+    seccionDestino: isAdmin ? 'admin-obras' : 'inicio',
+    categoria: 'obra',
+    titulo: tipo.replace(/_/g, ' '),
+  };
+}
 
 function getUserInitials(fullName: string): string {
   const clean = fullName.replace(/^(ing\.|arq\.|lic\.|dr\.)\s+/i, '').trim();
@@ -64,13 +108,11 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
     setAppearance,
     highContrast,
     setHighContrast,
-    loginAsRole,
     logout,
   } = useAuth();
   const {
     obras,
     selectedObra,
-    selectedConceptos,
     selectedPolizas,
     pendingBitacoraByRole,
   } = useObra();
@@ -78,27 +120,56 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [dismissedAlerts, setDismissedAlertsIds] = useState<string[]>([]);
+  const [backendAlertas, setBackendAlertas] = useState<BackendAlertaInterna[]>([]);
+  const [loadingAlerts, setLoadingAlerts] = useState(false);
 
   const isAdmin = user?.rol === 'ADMINISTRADOR';
   const isDirectivo = user?.rol === 'DIRECTIVO';
 
-  const overdueConceptosCount = useMemo(() => {
-    if (selectedObra.estado === 'SUSPENDIDA' || selectedObra.estado === 'FINIQUITADA') {
-      return 0;
+  const fetchAlertasInternas = useCallback(async () => {
+    if (!user) return;
+    setLoadingAlerts(true);
+    try {
+      const list = await obrasService.listAlertasInternas();
+      setBackendAlertas(list);
+    } catch {
+      // Si el servicio falla temporalmente, conserva el último listado conocido
+    } finally {
+      setLoadingAlerts(false);
     }
-    return selectedConceptos.filter((c) => {
-      const vol = c.cantidadPresupuestada + c.cantidadAdicionalAutorizada;
-      const pct = vol > 0 ? (c.cantidadEjecutada / vol) * 100 : 0;
-      return c.fecha_fin_programada < FECHA_CORTE_ALERTAS && pct < 100;
-    }).length;
-  }, [selectedConceptos, selectedObra.estado]);
+  }, [user]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!user) {
+      return;
+    }
+
+    obrasService
+      .listAlertasInternas()
+      .then((list) => {
+        if (!cancelled) {
+          setBackendAlertas(list);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBackendAlertas([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, activeSection, selectedObra.id]);
 
   const missingPolizasTypes = useMemo(() => {
+    if (!selectedObra.id) return [];
     const present = new Set(selectedPolizas.map((p) => p.tipo));
     return (['ANTICIPO', 'CUMPLIMIENTO', 'VICIOS_OCULTOS'] as const).filter(
       (t) => !present.has(t)
     );
-  }, [selectedPolizas]);
+  }, [selectedPolizas, selectedObra.id]);
 
   const pendingBitacoraCount = useMemo(() => {
     if (!user) return 0;
@@ -108,107 +179,88 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
     return 0;
   }, [user, pendingBitacoraByRole]);
 
-  const vacantesCount = useMemo(
-    () => obras.filter((o) => o.estado === 'ALERTA_VACANTE_OPERATIVA').length,
-    [obras]
-  );
-
   const systemAlerts = useMemo<SystemNotification[]>(() => {
-    const list: SystemNotification[] = [];
+    const list: SystemNotification[] = backendAlertas.map((alerta, idx) => {
+      const mapped = mapBackendAlertSection(alerta.tipo, isAdmin);
+      return {
+        id: `api-${alerta.tipo}-${alerta.id_obra}-${alerta.referencia_id ?? idx}`,
+        urgente: alerta.severidad === 'ROJA',
+        titulo: `${mapped.titulo} · Obra #${alerta.id_obra}`,
+        detalle: `${alerta.nombre_obra}: ${alerta.mensaje}`,
+        seccionDestino: mapped.seccionDestino,
+        categoria: mapped.categoria,
+        fecha: alerta.severidad === 'ROJA' ? 'Severidad ROJA' : 'Severidad AMARILLA',
+      };
+    });
 
-    // 1. Vacantes operativas
-    for (const o of obras) {
-      if (o.estado === 'ALERTA_VACANTE_OPERATIVA') {
-        list.push({
-          id: `vac-${o.id}`,
-          urgente: true,
-          titulo: `Vacante operativa en obra ${o.id}`,
-          detalle: `Requiere suplente de ${o.vacanteRol ?? 'personal operativo'} (RN-ADM-03.4).`,
-          seccionDestino: isAdmin ? 'admin-obras' : 'mis-obras',
-          categoria: 'obra',
-          fecha: 'Urgente',
-        });
-      }
+    if (!isAdmin && pendingBitacoraCount > 0) {
+      list.push({
+        id: `bit-firmas-${user?.rol ?? 'op'}-${selectedObra.id}`,
+        urgente: true,
+        titulo: `${pendingBitacoraCount} nota(s) de Bitácora por firmar`,
+        detalle: `Tienes firmas electrónicas pendientes como ${user?.rol} en Obra #${selectedObra.id} (Multifirma 3/3).`,
+        seccionDestino: 'bitacora',
+        categoria: 'bitacora',
+        fecha: 'Pendiente',
+      });
     }
 
-    if (!isAdmin) {
-      // 2. Notas de bitácora pendientes de firma por el perfil en sesión
-      if (pendingBitacoraCount > 0) {
-        list.push({
-          id: `bit-firmas-${user?.rol ?? 'op'}`,
-          urgente: true,
-          titulo: `${pendingBitacoraCount} nota(s) de Bitácora por firmar`,
-          detalle: `Tienes firmas electrónicas pendientes como ${user?.rol} en ${selectedObra.id} (Multifirma 3/3).`,
-          seccionDestino: 'bitacora',
-          categoria: 'bitacora',
-          fecha: 'Hoy',
-        });
-      }
-
-      // 3. Plazo de revisión de estimación
+    if (!isAdmin && missingPolizasTypes.length > 0) {
       list.push({
-        id: 'plazo-est-06',
-        urgente: true,
-        titulo: 'Por revisar · Estimación N.° 06',
-        detalle: 'Día 12 de 15 naturales para dictamen y autorización de pago (RF-SUP-06).',
-        seccionDestino: 'estimaciones',
-        categoria: 'estimaciones',
-        fecha: 'Vence en 3 días',
+        id: `polizas-falt-${selectedObra.id}`,
+        urgente: false,
+        titulo: `Faltan ${missingPolizasTypes.length} póliza(s) de fianza`,
+        detalle: `Pendiente registrar: ${missingPolizasTypes.join(', ')} en Documentos y Cierre.`,
+        seccionDestino: 'cierre',
+        categoria: 'cierre',
+        fecha: 'Expediente',
       });
-
-      // 4. Conceptos con atraso en ruta crítica
-      if (overdueConceptosCount > 0) {
-        list.push({
-          id: `prog-atraso-${selectedObra.id}`,
-          urgente: true,
-          titulo: `${overdueConceptosCount} concepto(s) con atraso en Programa`,
-          detalle: 'Fecha fin programada vencida sin alcanzar 100% de ejecución (RN-SUP-04.1).',
-          seccionDestino: 'programa',
-          categoria: 'programa',
-          fecha: 'Corte actual',
-        });
-      }
-
-      // 5. Pólizas de fianza faltantes
-      if (missingPolizasTypes.length > 0) {
-        list.push({
-          id: `polizas-falt-${selectedObra.id}`,
-          urgente: false,
-          titulo: `Faltan ${missingPolizasTypes.length} póliza(s) de fianza`,
-          detalle: `Pendiente registrar: ${missingPolizasTypes.join(', ')} en Documentos y Cierre.`,
-          seccionDestino: 'cierre',
-          categoria: 'cierre',
-          fecha: 'Expediente',
-        });
-      }
     }
 
     return list.filter((a) => !dismissedAlerts.includes(a.id));
   }, [
-    obras,
+    backendAlertas,
     isAdmin,
     pendingBitacoraCount,
     user?.rol,
     selectedObra.id,
-    overdueConceptosCount,
     missingPolizasTypes,
     dismissedAlerts,
   ]);
 
-  if (!user) return null;
+  const badgeBySection = useMemo<Record<string, number>>(() => {
+    const counts: Record<string, number> = {
+      bitacora: pendingBitacoraCount,
+      estimaciones: 0,
+      programa: 0,
+      cierre: missingPolizasTypes.length,
+      'admin-obras': obras.filter((o) => o.estado === 'ALERTA_VACANTE_OPERATIVA').length,
+    };
 
-  const badgeBySection: Record<string, number> = {
-    bitacora: pendingBitacoraCount,
-    estimaciones: 1,
-    programa: overdueConceptosCount,
-    cierre: missingPolizasTypes.length,
-    'admin-obras': vacantesCount,
-  };
+    for (const alerta of backendAlertas) {
+      const upper = alerta.tipo.toUpperCase();
+      if (upper.includes('ESTIMACION') || upper.includes('PLAZO')) {
+        counts.estimaciones += 1;
+      } else if (upper.includes('PRUEBA') || upper.includes('CALIDAD') || upper.includes('BITACORA')) {
+        counts.bitacora += 1;
+      } else if (upper.includes('PROGRAMA') || upper.includes('ATRASO') || upper.includes('ACTIVIDAD')) {
+        counts.programa += 1;
+      } else if (upper.includes('VACANTE') && isAdmin) {
+        counts['admin-obras'] = Math.max(counts['admin-obras'], 1);
+      }
+    }
+
+    return counts;
+  }, [backendAlertas, pendingBitacoraCount, missingPolizasTypes.length, obras, isAdmin]);
+
+  if (!user) return null;
 
   const navItems = isAdmin
     ? [
         { id: 'admin-usuarios', label: 'Gestión de Usuarios', icon: Users },
         { id: 'admin-obras', label: 'Asignación de Obras', icon: HardHat },
+        { id: 'mis-obras', label: 'Obras', icon: HardHat },
+        { id: 'cierre', label: 'Contratos, Pólizas y Documentos', icon: FolderOpen },
         { id: 'admin-catalogos', label: 'Catálogos Maestros', icon: ListChecks },
         { id: 'admin-logs', label: 'Logs de Auditoría', icon: BookOpen },
       ]
@@ -424,18 +476,22 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               <Menu className="w-4 h-4" />
             </button>
 
-            {isAdmin ? (
+            {isAdmin && activeSection.startsWith('admin-') ? (
               <span className="font-semibold text-fg-soft truncate">
                 Panel de Administración
               </span>
             ) : (
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="font-semibold text-fg-soft truncate">
-                  {selectedObra.id} · {selectedObra.nombre}
+                  {selectedObra.id
+                    ? `${selectedObra.id} · ${selectedObra.nombre}`
+                    : 'Portafolio de Obras'}
                 </span>
-                <div className="hidden sm:block shrink-0">
-                  <StatusBadge status={selectedObra.estado} />
-                </div>
+                {selectedObra.id && (
+                  <div className="hidden sm:block shrink-0">
+                    <StatusBadge status={selectedObra.estado} />
+                  </div>
+                )}
               </div>
             )}
 
@@ -447,24 +503,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           </div>
 
           <div className="flex items-center gap-3 sm:gap-4 shrink-0">
-            <select
-              aria-label="Simular rol"
-              value={user.rol}
-              onChange={(e) => {
-                const newRole = e.target.value as UserRole;
-                loginAsRole(newRole);
-                setDismissedAlertsIds([]);
-                onNavigate(newRole === 'ADMINISTRADOR' ? 'admin-usuarios' : 'inicio');
-              }}
-              className="hidden sm:block text-xs border border-warn-line bg-warn-bg text-warn-fg rounded-md px-2 py-1 font-medium cursor-pointer"
-            >
-              <option value="RESIDENTE">Simular: Residente</option>
-              <option value="SUPERVISOR">Simular: Supervisor</option>
-              <option value="SUPERINTENDENTE">Simular: Superintendente</option>
-              <option value="DIRECTIVO">Simular: Directivo</option>
-              <option value="ADMINISTRADOR">Simular: Administrador</option>
-            </select>
-
             {/* Campana de notificaciones interactiva con contador numérico (RNF-USA-03) */}
             <div className="relative">
               <button
@@ -483,39 +521,50 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
 
               {alertsOpen && (
                 <div className="absolute right-0 mt-2 w-88 max-w-[92vw] bg-surface border border-line-strong rounded-xl shadow-xl p-3 z-50 text-xs">
-                  <div className="flex items-center justify-between pb-2 mb-2 border-b border-line">
+                  <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-line">
                     <div>
                       <span className="font-semibold text-fg block">
-                        Pendientes por ver ({systemAlerts.length})
+                        Alertas del sistema ({systemAlerts.length})
                       </span>
                       <span className="text-[10px] text-fg-muted">
                         Haz clic en un aviso para abrir su sección
                       </span>
                     </div>
-                    {systemAlerts.length > 0 ? (
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() =>
-                          setDismissedAlertsIds((prev) => [
-                            ...prev,
-                            ...systemAlerts.map((a) => a.id),
-                          ])
-                        }
-                        className="text-[11px] text-accent hover:underline cursor-pointer shrink-0"
+                        disabled={loadingAlerts}
+                        onClick={() => void fetchAlertasInternas()}
+                        aria-label="Actualizar alertas"
+                        className="p-1 rounded text-fg-muted hover:text-accent cursor-pointer disabled:opacity-50"
                       >
-                        Marcar leídas
+                        <RefreshCw className={`w-3.5 h-3.5 ${loadingAlerts ? 'animate-spin' : ''}`} />
                       </button>
-                    ) : (
-                      dismissedAlerts.length > 0 && (
+                      {systemAlerts.length > 0 ? (
                         <button
                           type="button"
-                          onClick={() => setDismissedAlertsIds([])}
+                          onClick={() =>
+                            setDismissedAlertsIds((prev) => [
+                              ...prev,
+                              ...systemAlerts.map((a) => a.id),
+                            ])
+                          }
                           className="text-[11px] text-accent hover:underline cursor-pointer shrink-0"
                         >
-                          Mostrar todas
+                          Marcar leídas
                         </button>
-                      )
-                    )}
+                      ) : (
+                        dismissedAlerts.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setDismissedAlertsIds([])}
+                            className="text-[11px] text-accent hover:underline cursor-pointer shrink-0"
+                          >
+                            Mostrar todas
+                          </button>
+                        )
+                      )}
+                    </div>
                   </div>
 
                   {systemAlerts.length === 0 ? (

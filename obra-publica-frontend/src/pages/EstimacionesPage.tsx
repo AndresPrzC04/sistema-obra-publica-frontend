@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   ShieldAlert,
@@ -14,149 +14,93 @@ import {
   Search,
   Trash2,
   FileSpreadsheet,
+  Send,
+  Pencil,
+  Banknote,
+  AlertTriangle,
+  Loader2,
+  RefreshCw,
+  Receipt,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useObra } from '../context/ObraContext';
-import {
-  BUSINESS_CONSTANTS,
-  validarControlPresupuestal,
-} from '../utils/businessRules';
 import { exportarEstimacionExcel } from '../utils/excelExport';
 import { StatusBadge, type BadgeVariant } from '../components/common/StatusBadge';
 import { FileDropzone } from '../components/common/FileDropzone';
-import { ConfirmActionModal } from '../components/common/ConfirmActionModal';
-
-type EstimacionTipo = 'ORDINARIO' | 'CANTIDADES_ADICIONALES' | 'EXTRAORDINARIO';
-type EstimacionEstado =
-  | 'BORRADOR'
-  | 'EN_REVISION'
-  | 'RECHAZADA'
-  | 'APROBADA'
-  | 'AUTORIZADA_PAGO'
-  | 'LIQUIDADA';
-
-interface HistorialRevision {
-  version: number;
-  fecha: string;
-  actor: string;
-  dictamen: 'APROBADA' | 'RECHAZADA';
-  observaciones: string;
-}
-
-interface ConceptoEstimacionDetalle {
-  clave: string;
-  nombre: string;
-  unidad: string;
-  cantidadContratada: number;
-  acumuladoAnterior: number;
-  estimado: number; // Captura "De esta estimación"
-  acumuladoActual: number;
-  saldo: number;
-  precioUnitario: number;
-  importe: number;
-}
-
-interface DatosContratoConsulta {
-  noContrato: string;
-  razonSocial: string;
-  rfc: string;
-  noFianzaAnticipo: string;
-  montoContrato: number;
-  montoAnticipo: number;
-  porcentajeAmortizacionDefault: number; // 10% por defecto
-}
-
-interface EstimacionItem {
-  id: string;
-  numero: number; // Numeración independiente por tipo (Ordinaria #1, Extraordinaria #1, etc.)
-  tipo: EstimacionTipo;
-  fechaEstimacion: string;
-  periodoInicio: string;
-  periodoFin: string;
-
-  // Datos de consulta del contrato
-  noContrato: string;
-  razonSocial: string;
-  rfc: string;
-  noFianzaAnticipo: string;
-  montoContrato: number;
-  montoAnticipo: number;
-
-  // Resumen financiero y amortización
-  importeEstimado: number;
-  acumuladoAnterior: number;
-  acumuladoActual: number;
-  saldoPorEstimar: number;
-
-  amortizacionEstimacion: number;
-  amortizacionAcumuladaAnterior: number;
-  amortizacionAcumuladaActual: number;
-  saldoPorAmortizar: number;
-
-  // Impuestos, retenciones y total
-  iva: number;
-  retencionAtraso: number;
-  retencionSfp: number;
-  montoNeto: number;
-
-  conceptos: ConceptoEstimacionDetalle[];
-  estado: EstimacionEstado;
-  diasEnRevision: number;
-  versionSubsanacion: number;
-  uuidFiscal?: string;
-  archivosFiscales?: string[];
-  historial: HistorialRevision[];
-}
+import { SatFirmaModal, type SatFirmaPayload } from '../components/common/SatFirmaModal';
+import { EstimacionDetalleModal } from '../components/obra/EstimacionDetalleModal';
+import { useToast } from '../components/common/ToastProvider';
+import {
+  estimacionesService,
+  type BackendAlertaPlazoRevision,
+  type BackendEstimacion,
+  type BackendFacturacionEstimacion,
+} from '../services/estimaciones.service';
+import {
+  obrasService,
+  type BackendConceptoObra,
+} from '../services/obras.service';
+import {
+  adminService,
+  type BackendTipoEstimacion,
+} from '../services/admin.service';
 
 const TASA_IVA = 0.16;
-const TASA_RETENCION_SFP = 0.0005;
+const TASA_RETENCION_SFP = 0.005; // 0.5% vigilancia SFP (empatado con backend)
 const DEFAULT_AMORTIZACION_PCT = 10;
 
-const TIPO_LABEL: Record<EstimacionTipo, string> = {
-  ORDINARIO: 'Ordinaria',
-  CANTIDADES_ADICIONALES: 'Cantidades Adicionales',
-  EXTRAORDINARIO: 'Extraordinaria',
-};
+const formatMXN = (n: number | string | null | undefined) =>
+  new Intl.NumberFormat('es-MX', {
+    style: 'currency',
+    currency: 'MXN',
+    maximumFractionDigits: 2,
+  }).format(Number(n ?? 0));
 
-function formatEstimacionNombre(tipo: EstimacionTipo, numero: number): string {
-  return `${TIPO_LABEL[tipo]} #${numero}`;
+function formatDateTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const trimmed = iso.trim();
+
+  // Fecha pura (YYYY-MM-DD) o medianoche (00:00:00): evitar desfase de zona horaria (-06:00 -> día anterior 6:00 p.m.)
+  const dateOnlyOrMidnight =
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T ]00:00(?::00(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i.exec(
+      trimmed
+    );
+  if (dateOnlyOrMidnight) {
+    const [, y, m, d] = dateOnlyOrMidnight;
+    const localDate = new Date(Number(y), Number(m) - 1, Number(d));
+    if (!Number.isNaN(localDate.getTime())) {
+      return localDate.toLocaleDateString('es-MX', {
+        year: 'numeric',
+        month: 'short',
+        day: '2-digit',
+      });
+    }
+  }
+
+  // Fecha y hora sin zona horaria explícita: interpretar como hora local
+  const naiveDateTime = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/.exec(trimmed);
+  const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  const d =
+    naiveDateTime && !hasExplicitTz
+      ? new Date(
+          Number(naiveDateTime[1]),
+          Number(naiveDateTime[2]) - 1,
+          Number(naiveDateTime[3]),
+          Number(naiveDateTime[4]),
+          Number(naiveDateTime[5]),
+          Number(naiveDateTime[6] ?? 0)
+        )
+      : new Date(trimmed);
+
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('es-MX', {
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
-
-const CONTRATO_EXTRA_BY_OBRA: Record<
-  string,
-  { rfc: string; noFianzaAnticipo: string; montoContrato: number; montoAnticipo: number }
-> = {
-  'OP-2024-001': {
-    rfc: 'CNO9804128A3',
-    noFianzaAnticipo: 'FNZ-ANT-2024-08914',
-    montoContrato: 25000000,
-    montoAnticipo: 7500000,
-  },
-  'OP-2024-002': {
-    rfc: 'IHM0511209K1',
-    noFianzaAnticipo: 'FNZ-ANT-2024-09102',
-    montoContrato: 18400000,
-    montoAnticipo: 5520000,
-  },
-  'OP-2024-003': {
-    rfc: 'PEV0108154R7',
-    noFianzaAnticipo: 'FNZ-ANT-2024-09450',
-    montoContrato: 32000000,
-    montoAnticipo: 9600000,
-  },
-  'OP-2024-004': {
-    rfc: 'ECC1203087M2',
-    noFianzaAnticipo: 'FNZ-ANT-2024-09881',
-    montoContrato: 14200000,
-    montoAnticipo: 4260000,
-  },
-  'OP-2024-005': {
-    rfc: 'IEU0907223B5',
-    noFianzaAnticipo: 'FNZ-ANT-2024-07740',
-    montoContrato: 9800000,
-    montoAnticipo: 2940000,
-  },
-};
 
 function blockNegativeKey(e: React.KeyboardEvent<HTMLInputElement>) {
   if (e.key === '-' || e.key === '+' || e.key === 'e' || e.key === 'E') {
@@ -164,915 +108,652 @@ function blockNegativeKey(e: React.KeyboardEvent<HTMLInputElement>) {
   }
 }
 
-function calcularCaratula(params: {
-  importeEstimado: number;
-  montoContrato: number;
-  montoAnticipo: number;
-  acumuladoAnterior: number;
-  amortizacionAcumuladaAnterior: number;
-  amortizacionEstimacion: number;
-  retencionAtraso: number;
-}) {
-  const {
-    importeEstimado,
-    montoContrato,
-    montoAnticipo,
-    acumuladoAnterior,
-    amortizacionAcumuladaAnterior,
-    amortizacionEstimacion,
-    retencionAtraso,
-  } = params;
-
-  const acumuladoActual = acumuladoAnterior + importeEstimado;
-  const saldoPorEstimar = Math.max(0, montoContrato - acumuladoActual);
-
-  const amortClamped = Math.max(0, amortizacionEstimacion);
-  const amortizacionAcumuladaActual = amortizacionAcumuladaAnterior + amortClamped;
-  const saldoPorAmortizar = Math.max(0, montoAnticipo - amortizacionAcumuladaActual);
-
-  const subtotalTrasAmortizacion = Math.max(0, importeEstimado - amortClamped);
-  const iva = subtotalTrasAmortizacion * TASA_IVA;
-  const retencionSfp = importeEstimado * TASA_RETENCION_SFP;
-  const montoNeto = Math.max(
-    0,
-    subtotalTrasAmortizacion + iva - retencionAtraso - retencionSfp
-  );
-
-  return {
-    importeEstimado,
-    acumuladoAnterior,
-    acumuladoActual,
-    saldoPorEstimar,
-    amortizacionEstimacion: amortClamped,
-    amortizacionAcumuladaAnterior,
-    amortizacionAcumuladaActual,
-    saldoPorAmortizar,
-    iva,
-    retencionAtraso,
-    retencionSfp,
-    montoNeto,
-  };
-}
-
-const formatMXN = (n: number) =>
-  new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency: 'MXN',
-    maximumFractionDigits: 2,
-  }).format(n);
-
-function buildInitialEstimaciones(): EstimacionItem[] {
-  const montoContrato = 25000000;
-  const montoAnticipo = 7500000;
-
-  // Ordinaria #1 (Liquidada)
-  const calcOrd1 = calcularCaratula({
-    importeEstimado: 13500000,
-    montoContrato,
-    montoAnticipo,
-    acumuladoAnterior: 0,
-    amortizacionAcumuladaAnterior: 0,
-    amortizacionEstimacion: 1350000, // 10%
-    retencionAtraso: 0,
-  });
-
-  // Cantidades Adicionales #1 (Aprobada por Supervisión)
-  const calcAdic1 = calcularCaratula({
-    importeEstimado: 900000,
-    montoContrato,
-    montoAnticipo,
-    acumuladoAnterior: 13500000,
-    amortizacionAcumuladaAnterior: calcOrd1.amortizacionAcumuladaActual,
-    amortizacionEstimacion: 90000, // 10%
-    retencionAtraso: 0,
-  });
-
-  // Extraordinaria #1 (Liquidada)
-  const calcExt1 = calcularCaratula({
-    importeEstimado: 320000,
-    montoContrato,
-    montoAnticipo,
-    acumuladoAnterior: 14400000,
-    amortizacionAcumuladaAnterior: calcAdic1.amortizacionAcumuladaActual,
-    amortizacionEstimacion: 32000, // 10%
-    retencionAtraso: 0,
-  });
-
-  // Ordinaria #2 (En revisión)
-  const calcOrd2 = calcularCaratula({
-    importeEstimado: 450000,
-    montoContrato,
-    montoAnticipo,
-    acumuladoAnterior: 14720000,
-    amortizacionAcumuladaAnterior: calcExt1.amortizacionAcumuladaActual,
-    amortizacionEstimacion: 45000, // 10%
-    retencionAtraso: 15000,
-  });
-
-  const baseContrato = {
-    noContrato: 'SOP-LP-024/2024',
-    razonSocial: 'Constructora del Norte, S.A. de C.V.',
-    rfc: 'CNO9804128A3',
-    noFianzaAnticipo: 'FNZ-ANT-2024-08914',
-    montoContrato,
-    montoAnticipo,
-  };
-
-  return [
-    {
-      id: 'est-ord-2',
-      numero: 2,
-      tipo: 'ORDINARIO',
-      fechaEstimacion: '2024-10-12',
-      periodoInicio: '2024-10-01',
-      periodoFin: '2024-10-12',
-      ...baseContrato,
-      ...calcOrd2,
-      conceptos: [
-        {
-          clave: 'EST-001',
-          nombre: "Concreto hidráulico f'c=350 kg/cm² en losa de rodamiento",
-          unidad: 'm³',
-          cantidadContratada: 420,
-          acumuladoAnterior: 215,
-          estimado: 100,
-          acumuladoActual: 315,
-          saldo: 105,
-          precioUnitario: 4500,
-          importe: 450000,
-        },
-      ],
-      estado: 'EN_REVISION',
-      diasEnRevision: 12,
-      versionSubsanacion: 1,
-      historial: [],
-    },
-    {
-      id: 'est-ext-1',
-      numero: 1,
-      tipo: 'EXTRAORDINARIO',
-      fechaEstimacion: '2024-10-05',
-      periodoInicio: '2024-09-25',
-      periodoFin: '2024-10-05',
-      ...baseContrato,
-      ...calcExt1,
-      conceptos: [
-        {
-          clave: 'EXT-014',
-          nombre: 'Refuerzo de cimentación en apoyo 03 por presencia de manto freático (APU)',
-          unidad: 'm³',
-          cantidadContratada: 64,
-          acumuladoAnterior: 0,
-          estimado: 64,
-          acumuladoActual: 64,
-          saldo: 0,
-          precioUnitario: 5000,
-          importe: 320000,
-        },
-      ],
-      estado: 'AUTORIZADA_PAGO',
-      diasEnRevision: 3,
-      versionSubsanacion: 1,
-      historial: [
-        {
-          version: 1,
-          fecha: '07 oct 2024',
-          actor: 'Ing. Lucía Ramírez (Supervisor)',
-          dictamen: 'APROBADA',
-          observaciones: 'APU validado y obra extraordinaria verificada en sitio.',
-        },
-      ],
-    },
-    {
-      id: 'est-adic-1',
-      numero: 1,
-      tipo: 'CANTIDADES_ADICIONALES',
-      fechaEstimacion: '2024-09-30',
-      periodoInicio: '2024-09-16',
-      periodoFin: '2024-09-30',
-      ...baseContrato,
-      ...calcAdic1,
-      conceptos: [
-        {
-          clave: 'F01-410',
-          nombre: 'Base de 10 cm y sub-base de 10 cm en accesos y rampas',
-          unidad: 'm²',
-          cantidadContratada: 4750,
-          acumuladoAnterior: 2700,
-          estimado: 200,
-          acumuladoActual: 2900,
-          saldo: 1850,
-          precioUnitario: 500,
-          importe: 100000,
-        },
-        {
-          clave: 'SUP-012',
-          nombre: 'Suministro y montaje de trabe AASHTO tipo IV prefabricada',
-          unidad: 'pza',
-          cantidadContratada: 16,
-          acumuladoAnterior: 14,
-          estimado: 2,
-          acumuladoActual: 16,
-          saldo: 0,
-          precioUnitario: 400000,
-          importe: 800000,
-        },
-      ],
-      estado: 'APROBADA',
-      diasEnRevision: 4,
-      versionSubsanacion: 2,
-      historial: [
-        {
-          version: 1,
-          fecha: '02 oct 2024',
-          actor: 'Ing. Lucía Ramírez (Supervisor)',
-          dictamen: 'RECHAZADA',
-          observaciones:
-            'Ajustar volumen en concepto F01-410 conforme a levantamiento topográfico.',
-        },
-        {
-          version: 2,
-          fecha: '05 oct 2024',
-          actor: 'Ing. Lucía Ramírez (Supervisor)',
-          dictamen: 'APROBADA',
-          observaciones:
-            'Volumen subsanado y concordante con reporte de supervisión.',
-        },
-      ],
-    },
-    {
-      id: 'est-ord-1',
-      numero: 1,
-      tipo: 'ORDINARIO',
-      fechaEstimacion: '2024-09-15',
-      periodoInicio: '2024-09-01',
-      periodoFin: '2024-09-15',
-      ...baseContrato,
-      ...calcOrd1,
-      conceptos: [
-        {
-          clave: 'E01-041',
-          nombre: 'Cimentación profunda y zapatas en apoyos de puente vehicular',
-          unidad: 'm²',
-          cantidadContratada: 1200,
-          acumuladoAnterior: 0,
-          estimado: 980,
-          acumuladoActual: 980,
-          saldo: 220,
-          precioUnitario: 6107.14,
-          importe: 5985000,
-        },
-        {
-          clave: 'SUP-012',
-          nombre: 'Suministro y montaje de trabe AASHTO tipo IV prefabricada',
-          unidad: 'pza',
-          cantidadContratada: 16,
-          acumuladoAnterior: 0,
-          estimado: 14,
-          acumuladoActual: 14,
-          saldo: 2,
-          precioUnitario: 400000,
-          importe: 5600000,
-        },
-        {
-          clave: 'EST-001',
-          nombre: "Concreto hidráulico f'c=350 kg/cm² en losa de rodamiento",
-          unidad: 'm³',
-          cantidadContratada: 420,
-          acumuladoAnterior: 0,
-          estimado: 215,
-          acumuladoActual: 215,
-          saldo: 205,
-          precioUnitario: 4500,
-          importe: 967500,
-        },
-      ],
-      estado: 'LIQUIDADA',
-      diasEnRevision: 0,
-      versionSubsanacion: 1,
-      uuidFiscal: '550E8400-E29B-41D4-A716-446655440004',
-      archivosFiscales: ['CFDI_EST01.pdf', 'CFDI_EST01.xml'],
-      historial: [
-        {
-          version: 1,
-          fecha: '19 sep 2024',
-          actor: 'Ing. Lucía Ramírez (Supervisor)',
-          dictamen: 'APROBADA',
-          observaciones: 'Validación técnica sin observaciones.',
-        },
-      ],
-    },
-  ];
-}
+type FirmaActionIntent =
+  | { kind: 'DICTAMINAR'; est: BackendEstimacion; decision: 'APROBADA' | 'RECHAZADA' }
+  | { kind: 'AUTORIZAR_PAGO'; est: BackendEstimacion };
 
 export const EstimacionesPage: React.FC = () => {
   const { user } = useAuth();
-  const {
-    selectedObra,
-    selectedConceptos,
-    selectedContrato,
-    selectedPolizas,
-    contratistas,
-  } = useObra();
+  const { selectedObra, hasSelectedObra, selectedContrato } = useObra();
+  const { notifySuccess, notifyError } = useToast();
 
-  const [estimaciones, setEstimaciones] = useState<EstimacionItem[]>(() =>
-    buildInitialEstimaciones()
-  );
-  const [tipoFilter, setTipoFilter] = useState<'TODOS' | EstimacionTipo>('TODOS');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
-
-  // Modal de detalle de carátula + exportación Excel (.xlsx)
-  const [detailTarget, setDetailTarget] = useState<EstimacionItem | null>(null);
-  const [exportingExcel, setExportingExcel] = useState(false);
-
-  // Modal crear nueva estimación
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [newForm, setNewForm] = useState({
-    tipo: 'ORDINARIO' as EstimacionTipo,
-    fechaEstimacion: '2024-10-25',
-    periodoInicio: '2024-10-13',
-    periodoFin: '2024-10-25',
-    retencionAtraso: '0',
-  });
-
-  // Buscador de conceptos para agregar únicamente los seleccionados a la tabla
-  const [conceptSearch, setConceptSearch] = useState('');
-  const [conceptoElegidoClave, setConceptoElegidoClave] = useState('');
-  const [selectedConceptoClaves, setSelectedConceptoClaves] = useState<string[]>([]);
-  const [capturaPorClave, setCapturaPorClave] = useState<Record<string, string>>({});
-
-  // Campo editable de amortización del anticipo (precargado al 10% topado al saldo del año)
-  const [amortizacionManual, setAmortizacionManual] = useState<string | null>(null);
-
-  // Modal confirmación / firma (Supervisor o Residente)
-  const [signAction, setSignAction] = useState<{
-    item: EstimacionItem;
-    type: 'APROBAR_SUP' | 'RECHAZAR_SUP' | 'AUTORIZAR_RES';
-  } | null>(null);
-
-  // Modal facturación PDF + XML (Superintendente - RF-SUPT-06)
-  const [cfdiTarget, setCfdiTarget] = useState<EstimacionItem | null>(null);
-  const [cfdiUuid, setCfdiUuid] = useState('');
-  const [cfdiMonto, setCfdiMonto] = useState('');
-  const [cfdiFiles, setCfdiFiles] = useState<File[]>([]);
+  const idObraNum = useMemo(() => {
+    const id = selectedObra.idObra ?? Number(selectedObra.id);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  }, [selectedObra.id, selectedObra.idObra]);
 
   const isSuperintendente = user?.rol === 'SUPERINTENDENTE';
   const isSupervisor = user?.rol === 'SUPERVISOR';
   const isResidente = user?.rol === 'RESIDENTE';
+  const isAdmin = user?.rol === 'ADMINISTRADOR';
+  const isDirectivo = user?.rol === 'DIRECTIVO';
+  const canRegisterManualPayment = isResidente || isAdmin;
+  const canSeeAlertasPlazo = isSupervisor || isResidente || isDirectivo || isAdmin;
 
-  // Datos de consulta del contrato sincronizados con ObraContext
-  const contratoConsulta: DatosContratoConsulta = useMemo(() => {
-    const fallback =
-      CONTRATO_EXTRA_BY_OBRA[selectedObra.id] ?? CONTRATO_EXTRA_BY_OBRA['OP-2024-001'];
-    const ctr = contratistas.find((c) => c.id === selectedContrato?.id_contratista);
-    const fianzaAnt = selectedPolizas.find((p) => p.tipo === 'ANTICIPO');
-    return {
-      noContrato: selectedContrato?.numero_contrato ?? selectedObra.contrato,
-      razonSocial: ctr?.razon_social ?? selectedObra.contratista,
-      rfc: ctr?.rfc ?? fallback.rfc,
-      noFianzaAnticipo: fianzaAnt?.numero_poliza ?? fallback.noFianzaAnticipo,
-      montoContrato: selectedContrato?.monto_contrato ?? fallback.montoContrato,
-      montoAnticipo: selectedContrato?.monto_anticipo ?? fallback.montoAnticipo,
-      porcentajeAmortizacionDefault:
-        selectedContrato?.anticipos_por_ejercicio?.[0]?.porcentaje_amortizacion ??
-        DEFAULT_AMORTIZACION_PCT,
-    };
-  }, [selectedObra, selectedContrato, selectedPolizas, contratistas]);
+  // Datos desde FastAPI
+  const [estimaciones, setEstimaciones] = useState<BackendEstimacion[]>([]);
+  const [tiposEstimacion, setTiposEstimacion] = useState<BackendTipoEstimacion[]>([]);
+  const [conceptosObra, setConceptosObra] = useState<BackendConceptoObra[]>([]);
+  const [alertasPlazo, setAlertasPlazo] = useState<BackendAlertaPlazoRevision[]>([]);
+  const [facturasByEstId, setFacturasByEstId] = useState<
+    Record<number, BackendFacturacionEstimacion>
+  >({});
 
-  const avanceFisicoVigente = selectedObra.avanceFisico;
+  const [tipoFilterId, setTipoFilterId] = useState<number | 'TODOS'>('TODOS');
+  const [loading, setLoading] = useState(true);
+  const [busyEstId, setBusyEstId] = useState<number | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const acumuladoEjercidoBruto = useMemo(
-    () =>
-      estimaciones
-        .filter((e) => e.estado === 'LIQUIDADA' || e.estado === 'AUTORIZADA_PAGO')
-        .reduce((acc, e) => acc + e.importeEstimado, 0),
-    [estimaciones]
-  );
+  // Modales
+  const [detailTargetId, setDetailTargetId] = useState<number | null>(null);
+  const [firmaIntent, setFirmaIntent] = useState<FirmaActionIntent | null>(null);
 
-  const acumuladoAnteriorConsulta = useMemo(
-    () =>
-      estimaciones
-        .filter((e) => e.estado !== 'RECHAZADA' && e.estado !== 'BORRADOR')
-        .reduce((acc, e) => acc + e.importeEstimado, 0),
-    [estimaciones]
-  );
+  // Modal Crear / Corregir Borrador o Rechazada (RF-SUPT-03 / RF-SUPT-07 / RNF-USA-01)
+  const [showEditorModal, setShowEditorModal] = useState(false);
+  const [editingEst, setEditingEst] = useState<BackendEstimacion | null>(null);
+  const [savingEditor, setSavingEditor] = useState(false);
+  const [editorForm, setEditorForm] = useState({
+    id_tipo_estimacion: '',
+    periodo_inicio: '',
+    periodo_fin: '',
+    retencion_atraso: '0',
+  });
+  const [amortizacionManual, setAmortizacionManual] = useState<string | null>(null);
+  const [conceptSearch, setConceptSearch] = useState('');
+  const [selectedConceptIds, setSelectedConceptIds] = useState<number[]>([]);
+  const [cantidadesDraft, setCantidadesDraft] = useState<Record<number, string>>({});
+  const [editorFieldErrors, setEditorFieldErrors] = useState<Record<string, string>>({});
 
-  const amortizacionAcumuladaAnteriorConsulta = useMemo(
-    () =>
-      estimaciones
-        .filter((e) => e.estado !== 'RECHAZADA' && e.estado !== 'BORRADOR')
-        .reduce((acc, e) => acc + e.amortizacionEstimacion, 0),
-    [estimaciones]
-  );
+  // Modal Facturación CFDI (.pdf + .xml + UUID + monto) (RF-SUPT-05)
+  const [cfdiTarget, setCfdiTarget] = useState<BackendEstimacion | null>(null);
+  const [cfdiUuid, setCfdiUuid] = useState('');
+  const [cfdiMonto, setCfdiMonto] = useState('');
+  const [cfdiPdfFiles, setCfdiPdfFiles] = useState<File[]>([]);
+  const [cfdiXmlFiles, setCfdiXmlFiles] = useState<File[]>([]);
+  const [uploadingCfdi, setUploadingCfdi] = useState(false);
+  const [cfdiError, setCfdiError] = useState<string | null>(null);
+  const [cfdiFieldErrors, setCfdiFieldErrors] = useState<Record<string, string>>({});
 
-  // Numeración independiente por tipo de estimación
-  const siguienteNumeroPorTipo = useMemo(() => {
-    const ofType = estimaciones.filter((e) => e.tipo === newForm.tipo);
-    return ofType.reduce((max, item) => Math.max(max, item.numero), 0) + 1;
-  }, [estimaciones, newForm.tipo]);
+  // Modal Registro Manual de Pago (RF-RES-06)
+  const [pagoTarget, setPagoTarget] = useState<BackendEstimacion | null>(null);
+  const [pagoFecha, setPagoFecha] = useState(() => new Date().toISOString().slice(0, 10));
+  const [pagoMonto, setPagoMonto] = useState('');
+  const [pagoReferencia, setPagoReferencia] = useState('');
+  const [savingPago, setSavingPago] = useState(false);
+  const [pagoError, setPagoError] = useState<string | null>(null);
+  const [pagoFieldErrors, setPagoFieldErrors] = useState<Record<string, string>>({});
 
-  const estimacionesFiltradas = useMemo(() => {
-    if (tipoFilter === 'TODOS') return estimaciones;
-    return estimaciones.filter((e) => e.tipo === tipoFilter);
-  }, [estimaciones, tipoFilter]);
-
-  const conteosPorTipo = useMemo(
-    () => ({
-      TODOS: estimaciones.length,
-      ORDINARIO: estimaciones.filter((e) => e.tipo === 'ORDINARIO').length,
-      CANTIDADES_ADICIONALES: estimaciones.filter((e) => e.tipo === 'CANTIDADES_ADICIONALES')
-        .length,
-      EXTRAORDINARIO: estimaciones.filter((e) => e.tipo === 'EXTRAORDINARIO').length,
-    }),
-    [estimaciones]
-  );
-
-  const avanceFinancieroActual = Number(
-    ((acumuladoEjercidoBruto / contratoConsulta.montoContrato) * 100).toFixed(2)
-  );
-
-  // Conceptos disponibles para agregar (excluye los ya agregados a esta estimación)
-  const conceptosDisponiblesParaAgregar = useMemo(() => {
-    const q = conceptSearch.trim().toLowerCase();
-    return selectedConceptos.filter((c) => {
-      if (selectedConceptoClaves.includes(c.clave)) return false;
-      if (!q) return true;
-      return (
-        c.clave.toLowerCase().includes(q) ||
-        c.descripcion.toLowerCase().includes(q) ||
-        c.unidad.toLowerCase().includes(q)
-      );
-    });
-  }, [selectedConceptos, selectedConceptoClaves, conceptSearch]);
-
-  // Conceptos seleccionados en la tabla de esta estimación
-  const conceptosCalculados = useMemo<ConceptoEstimacionDetalle[]>(() => {
-    return selectedConceptoClaves
-      .map((clave) => selectedConceptos.find((c) => c.clave === clave))
-      .filter((c): c is NonNullable<typeof c> => c !== undefined)
-      .map((c) => {
-        const raw = Number(capturaPorClave[c.clave] || 0);
-        const estimado = Number.isNaN(raw) || raw < 0 ? 0 : raw;
-        const cantidadContratada =
-          c.cantidadPresupuestada + c.cantidadAdicionalAutorizada;
-        const acumuladoActual = c.cantidadEjecutada + estimado;
-        const saldo = cantidadContratada - acumuladoActual;
-        const importe = estimado * c.precioUnitario;
-        return {
-          clave: c.clave,
-          nombre: c.descripcion,
-          unidad: c.unidad,
-          cantidadContratada,
-          acumuladoAnterior: c.cantidadEjecutada,
-          estimado,
-          acumuladoActual,
-          saldo,
-          precioUnitario: c.precioUnitario,
-          importe,
-        };
-      });
-  }, [selectedConceptoClaves, selectedConceptos, capturaPorClave]);
-
-  const importeEstimadoEnVivo = useMemo(
-    () => conceptosCalculados.reduce((acc, c) => acc + c.importe, 0),
-    [conceptosCalculados]
-  );
-
-  // Cálculo de anticipo y saldo por amortizar del ejercicio fiscal de la fecha de estimación
-  const ejercicioAmortizacion = useMemo(() => {
-    const anio = Number(newForm.fechaEstimacion.slice(0, 4)) || 2024;
-    const ejercicios = selectedContrato?.anticipos_por_ejercicio ?? [];
-    const match =
-      ejercicios.find((e) => e.anio === anio) ??
-      ejercicios[0] ?? {
-        id: 'default',
-        anio,
-        monto: contratoConsulta.montoAnticipo,
-        porcentaje_amortizacion: DEFAULT_AMORTIZACION_PCT,
-      };
-
-    const amortizadoPrevioAnio = estimaciones
-      .filter(
-        (e) =>
-          e.estado !== 'RECHAZADA' &&
-          e.estado !== 'BORRADOR' &&
-          Number(e.fechaEstimacion.slice(0, 4)) === match.anio
-      )
-      .reduce((sum, e) => sum + e.amortizacionEstimacion, 0);
-
-    const saldoPorAmortizarAnio = Math.max(0, match.monto - amortizadoPrevioAnio);
-    const pct = match.porcentaje_amortizacion || DEFAULT_AMORTIZACION_PCT;
-    const sugerida = Math.min(
-      saldoPorAmortizarAnio,
-      Number((importeEstimadoEnVivo * (pct / 100)).toFixed(2))
+  const fetchFacturasParaAutorizadas = useCallback(async (list: BackendEstimacion[]) => {
+    const candidates = list.filter(
+      (e) =>
+        e.clave_estatus === 'AUTORIZADA_PAGO' ||
+        e.clave_estatus === 'LIQUIDADA'
     );
-
-    return {
-      anio: match.anio,
-      montoAnio: match.monto,
-      pct,
-      amortizadoPrevioAnio,
-      saldoPorAmortizarAnio,
-      sugerida,
-    };
-  }, [
-    newForm.fechaEstimacion,
-    selectedContrato?.anticipos_por_ejercicio,
-    contratoConsulta.montoAnticipo,
-    estimaciones,
-    importeEstimadoEnVivo,
-  ]);
-
-  const amortizacionActivaValor = useMemo(() => {
-    if (amortizacionManual === null) return ejercicioAmortizacion.sugerida;
-    const parsed = Number(amortizacionManual);
-    if (Number.isNaN(parsed) || parsed < 0) return 0;
-    return parsed;
-  }, [amortizacionManual, ejercicioAmortizacion.sugerida]);
-
-  const caratulaEnVivo = useMemo(() => {
-    const retAtraso = Math.max(0, Number(newForm.retencionAtraso || 0));
-    return calcularCaratula({
-      importeEstimado: importeEstimadoEnVivo,
-      montoContrato: contratoConsulta.montoContrato,
-      montoAnticipo: contratoConsulta.montoAnticipo,
-      acumuladoAnterior: acumuladoAnteriorConsulta,
-      amortizacionAcumuladaAnterior: amortizacionAcumuladaAnteriorConsulta,
-      amortizacionEstimacion: amortizacionActivaValor,
-      retencionAtraso: retAtraso,
-    });
-  }, [
-    importeEstimadoEnVivo,
-    contratoConsulta,
-    acumuladoAnteriorConsulta,
-    amortizacionAcumuladaAnteriorConsulta,
-    amortizacionActivaValor,
-    newForm.retencionAtraso,
-  ]);
-
-  const handleOpenCreateModal = () => {
-    setErrorMsg(null);
-    setConceptSearch('');
-    setSelectedConceptoClaves([]);
-    setCapturaPorClave({});
-    setAmortizacionManual(null);
-    setConceptoElegidoClave(selectedConceptos[0]?.clave ?? '');
-    setNewForm({
-      tipo: 'ORDINARIO',
-      fechaEstimacion: '2024-10-25',
-      periodoInicio: '2024-10-13',
-      periodoFin: '2024-10-25',
-      retencionAtraso: '0',
-    });
-    setShowCreateModal(true);
-  };
-
-  const handleAgregarConcepto = () => {
-    const targetClave =
-      conceptoElegidoClave &&
-      conceptosDisponiblesParaAgregar.some((c) => c.clave === conceptoElegidoClave)
-        ? conceptoElegidoClave
-        : conceptosDisponiblesParaAgregar[0]?.clave;
-
-    if (!targetClave) return;
-    setSelectedConceptoClaves((prev) =>
-      prev.includes(targetClave) ? prev : [...prev, targetClave]
-    );
-    setConceptSearch('');
-    const remaining = conceptosDisponiblesParaAgregar.filter(
-      (c) => c.clave !== targetClave
-    );
-    setConceptoElegidoClave(remaining[0]?.clave ?? '');
-  };
-
-  const handleQuitarConcepto = (clave: string) => {
-    setSelectedConceptoClaves((prev) => prev.filter((k) => k !== clave));
-    setCapturaPorClave((prev) => {
-      const next = { ...prev };
-      delete next[clave];
-      return next;
-    });
-  };
-
-  const handleCreateEstimacion = (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setSuccessMsg(null);
-
-    if (
-      !newForm.fechaEstimacion ||
-      !newForm.periodoInicio ||
-      !newForm.periodoFin ||
-      newForm.periodoFin < newForm.periodoInicio
-    ) {
-      setErrorMsg('Verifica la fecha de estimación y el rango de fechas del periodo.');
+    if (candidates.length === 0) {
+      setFacturasByEstId({});
       return;
     }
 
-    if (selectedConceptoClaves.length === 0) {
-      setErrorMsg(
-        'Agrega al menos un concepto del catálogo mediante el buscador antes de enviar la estimación.'
-      );
-      return;
-    }
-
-    const conceptosConVolumen = conceptosCalculados.filter((c) => c.estimado > 0);
-    if (conceptosConVolumen.length === 0) {
-      setErrorMsg(
-        'Captura la cantidad "De esta estimación" (> 0) en al menos un concepto agregado.'
-      );
-      return;
-    }
-
-    if (amortizacionActivaValor > ejercicioAmortizacion.saldoPorAmortizarAnio + 0.01) {
-      setErrorMsg(
-        `La amortización del anticipo (${formatMXN(
-          amortizacionActivaValor
-        )}) excede el saldo por amortizar del ejercicio ${ejercicioAmortizacion.anio} (${formatMXN(
-          ejercicioAmortizacion.saldoPorAmortizarAnio
-        )}).`
-      );
-      return;
-    }
-
-    if (amortizacionActivaValor > importeEstimadoEnVivo + 0.01) {
-      setErrorMsg(
-        'La amortización del anticipo no puede superar el importe estimado.'
-      );
-      return;
-    }
-
-    if (newForm.tipo === 'ORDINARIO') {
-      const excedido = conceptosConVolumen.find((c) => c.saldo < 0);
-      if (excedido) {
-        setErrorMsg(
-          `Volumen excedido en ${excedido.clave}: el acumulado actual (${excedido.acumuladoActual} ${excedido.unidad}) rebasa la cantidad contratada (${excedido.cantidadContratada} ${excedido.unidad}).`
-        );
-        return;
-      }
-
-      const overlap = estimaciones.some(
-        (est) =>
-          est.tipo === 'ORDINARIO' &&
-          newForm.periodoInicio <= est.periodoFin &&
-          newForm.periodoFin >= est.periodoInicio
-      );
-      if (overlap) {
-        setErrorMsg(
-          'Traslape de periodos detectado (RN-SUPT-03.4): el rango se cruza con una estimación ordinaria previa.'
-        );
-        return;
-      }
-    }
-
-    const retAtraso = Number(newForm.retencionAtraso || 0);
-    if (Number.isNaN(retAtraso) || retAtraso < 0) {
-      setErrorMsg('La retención por atraso no puede ser negativa.');
-      return;
-    }
-
-    const financieroProyectado =
-      ((acumuladoEjercidoBruto + caratulaEnVivo.importeEstimado) /
-        contratoConsulta.montoContrato) *
-      100;
-    if (!validarControlPresupuestal(financieroProyectado, avanceFisicoVigente)) {
-      setErrorMsg(
-        `Violación de control presupuestal (RN-DIR-01.6): el avance financiero proyectado (${financieroProyectado.toFixed(
-          2
-        )}%) supera al avance físico real vigente (${avanceFisicoVigente}%).`
-      );
-      return;
-    }
-
-    const nueva: EstimacionItem = {
-      id: `est-${newForm.tipo.toLowerCase().slice(0, 3)}-${Date.now()}`,
-      numero: siguienteNumeroPorTipo,
-      tipo: newForm.tipo,
-      fechaEstimacion: newForm.fechaEstimacion,
-      periodoInicio: newForm.periodoInicio,
-      periodoFin: newForm.periodoFin,
-      noContrato: contratoConsulta.noContrato,
-      razonSocial: contratoConsulta.razonSocial,
-      rfc: contratoConsulta.rfc,
-      noFianzaAnticipo: contratoConsulta.noFianzaAnticipo,
-      montoContrato: contratoConsulta.montoContrato,
-      montoAnticipo: contratoConsulta.montoAnticipo,
-      ...caratulaEnVivo,
-      conceptos: conceptosConVolumen,
-      estado: 'EN_REVISION',
-      diasEnRevision: 1,
-      versionSubsanacion: 1,
-      historial: [],
-    };
-
-    setEstimaciones((prev) => [nueva, ...prev]);
-    setShowCreateModal(false);
-    setSuccessMsg(
-      `Estimación ${formatEstimacionNombre(
-        nueva.tipo,
-        nueva.numero
-      )} registrada y enviada a EN REVISIÓN. Importe: ${formatMXN(
-        nueva.importeEstimado
-      )} · Total neto: ${formatMXN(nueva.montoNeto)}.`
-    );
-  };
-
-  const handleExportCaratulaExcel = async (est: EstimacionItem) => {
-    setExportingExcel(true);
-    setErrorMsg(null);
-    try {
-      const etiqueta = formatEstimacionNombre(est.tipo, est.numero);
-      const res = await exportarEstimacionExcel({
-        ...est,
-        etiqueta,
-      });
-      setSuccessMsg(
-        res.mode === 'api'
-          ? `Carátula exportada desde ${res.endpoint} (${res.fileName}).`
-          : `Archivo Excel (${res.fileName}) descargado localmente (endpoint listo: GET ${res.endpoint}).`
-      );
-    } catch {
-      setErrorMsg('No se pudo exportar la carátula en formato Excel (.xlsx).');
-    } finally {
-      setExportingExcel(false);
-    }
-  };
-
-  const requestDecision = (
-    item: EstimacionItem,
-    type: 'APROBAR_SUP' | 'RECHAZAR_SUP' | 'AUTORIZAR_RES'
-  ) => {
-    setErrorMsg(null);
-    setSuccessMsg(null);
-
-    if (type === 'APROBAR_SUP' || type === 'AUTORIZAR_RES') {
-      const financieroProyectado =
-        ((acumuladoEjercidoBruto + item.importeEstimado) /
-          contratoConsulta.montoContrato) *
-        100;
-      if (!validarControlPresupuestal(financieroProyectado, avanceFisicoVigente)) {
-        setErrorMsg(
-          `Bloqueo automático (RN-DIR-01.6 / RN-SUP-02.2): autorizar esta estimación llevaría el avance financiero a ${financieroProyectado.toFixed(
-            2
-          )}%, por encima del avance físico real (${avanceFisicoVigente}%).`
-        );
-        return;
-      }
-    }
-
-    setSignAction({ item, type });
-  };
-
-  const handleConfirmDecision = ({ motivo }: { motivo?: string }) => {
-    if (!signAction || !user) return;
-    const { item, type } = signAction;
-
-    setEstimaciones((prev) =>
-      prev.map((est) => {
-        if (est.id !== item.id) return est;
-
-        if (type === 'APROBAR_SUP') {
-          return {
-            ...est,
-            estado: 'APROBADA',
-            historial: [
-              ...est.historial,
-              {
-                version: est.versionSubsanacion,
-                fecha: 'Hoy',
-                actor: `${user.nombre} (Supervisor)`,
-                dictamen: 'APROBADA',
-                observaciones: 'Dictamen técnico aprobado con firma electrónica.',
-              },
-            ],
-          };
+    const entries = await Promise.all(
+      candidates.map(async (e) => {
+        try {
+          const f = await estimacionesService.getFacturacion(e.id_estimacion);
+          return [e.id_estimacion, f] as const;
+        } catch {
+          return null;
         }
-
-        if (type === 'RECHAZAR_SUP') {
-          return {
-            ...est,
-            estado: 'RECHAZADA',
-            historial: [
-              ...est.historial,
-              {
-                version: est.versionSubsanacion,
-                fecha: 'Hoy',
-                actor: `${user.nombre} (Supervisor)`,
-                dictamen: 'RECHAZADA',
-                observaciones: motivo ?? 'Observaciones técnicas registradas.',
-              },
-            ],
-          };
-        }
-
-        return {
-          ...est,
-          estado: 'AUTORIZADA_PAGO',
-        };
       })
     );
 
-    const label = formatEstimacionNombre(item.tipo, item.numero);
-    setSuccessMsg(
-      type === 'APROBAR_SUP'
-        ? `Estimación ${label} aprobada por Supervisión (RF-SUP-02).`
-        : type === 'RECHAZAR_SUP'
-        ? `Estimación ${label} rechazada. Se habilitó la subsanación al Superintendente (RF-SUPT-07).`
-        : `Estimación ${label} autorizada para pago. El Superintendente ya puede adjuntar PDF y XML (RF-RES-03).`
-    );
-    setSignAction(null);
-  };
+    const map: Record<number, BackendFacturacionEstimacion> = {};
+    for (const entry of entries) {
+      if (entry) map[entry[0]] = entry[1];
+    }
+    setFacturasByEstId(map);
+  }, []);
 
-  const handleSubsanar = (item: EstimacionItem) => {
+  const loadEstimacionesData = useCallback(async () => {
+    if (!idObraNum) {
+      setEstimaciones([]);
+      setConceptosObra([]);
+      setAlertasPlazo([]);
+      setFacturasByEstId({});
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
     setErrorMsg(null);
-    setEstimaciones((prev) =>
-      prev.map((est) =>
-        est.id === item.id
-          ? {
-              ...est,
-              estado: 'EN_REVISION',
-              versionSubsanacion: est.versionSubsanacion + 1,
-              diasEnRevision: 1,
-            }
-          : est
-      )
+    try {
+      const [estList, tiposList, concList, alertasList] = await Promise.all([
+        estimacionesService.listByObra(
+          idObraNum,
+          tipoFilterId === 'TODOS' ? undefined : tipoFilterId
+        ),
+        adminService.listTiposEstimacion().catch(() => [] as BackendTipoEstimacion[]),
+        obrasService.listConceptosObra(idObraNum).catch(() => [] as BackendConceptoObra[]),
+        canSeeAlertasPlazo
+          ? estimacionesService
+              .listAlertasPlazo(idObraNum)
+              .catch(() => [] as BackendAlertaPlazoRevision[])
+          : Promise.resolve([] as BackendAlertaPlazoRevision[]),
+      ]);
+
+      setEstimaciones(estList);
+      setTiposEstimacion(tiposList);
+      setConceptosObra(concList);
+      setAlertasPlazo(alertasList);
+      await fetchFacturasParaAutorizadas(estList);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo cargar el módulo de estimaciones desde el servidor.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [idObraNum, tipoFilterId, canSeeAlertasPlazo, fetchFacturasParaAutorizadas]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!idObraNum) {
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setEstimaciones([]);
+          setConceptosObra([]);
+          setAlertasPlazo([]);
+          setFacturasByEstId({});
+          setLoading(false);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const fetchInitial = async () => {
+      try {
+        const [estList, tiposList, concList, alertasList] = await Promise.all([
+          estimacionesService.listByObra(
+            idObraNum,
+            tipoFilterId === 'TODOS' ? undefined : tipoFilterId
+          ),
+          adminService.listTiposEstimacion().catch(() => [] as BackendTipoEstimacion[]),
+          obrasService.listConceptosObra(idObraNum).catch(() => [] as BackendConceptoObra[]),
+          canSeeAlertasPlazo
+            ? estimacionesService
+                .listAlertasPlazo(idObraNum)
+                .catch(() => [] as BackendAlertaPlazoRevision[])
+            : Promise.resolve([] as BackendAlertaPlazoRevision[]),
+        ]);
+
+        if (cancelled) return;
+        setEstimaciones(estList);
+        setTiposEstimacion(tiposList);
+        setConceptosObra(concList);
+        setAlertasPlazo(alertasList);
+        setErrorMsg(null);
+        await fetchFacturasParaAutorizadas(estList);
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : 'No se pudo cargar el módulo de estimaciones desde el servidor.'
+          );
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    void fetchInitial();
+    return () => {
+      cancelled = true;
+    };
+  }, [idObraNum, tipoFilterId, canSeeAlertasPlazo, fetchFacturasParaAutorizadas]);
+
+  const tiposById = useMemo(() => {
+    const map: Record<number, BackendTipoEstimacion> = {};
+    for (const t of tiposEstimacion) map[t.id_tipo_estimacion] = t;
+    return map;
+  }, [tiposEstimacion]);
+
+  const conceptosById = useMemo(() => {
+    const map: Record<number, BackendConceptoObra> = {};
+    for (const c of conceptosObra) map[c.id_obra_concepto] = c;
+    return map;
+  }, [conceptosObra]);
+
+  // Siguiente consecutivo independiente por tipo de estimación (1..n)
+  const siguienteNumeroParaTipo = useMemo(() => {
+    const selectedTipoNum = Number(editorForm.id_tipo_estimacion);
+    if (!Number.isInteger(selectedTipoNum) || selectedTipoNum <= 0) return 1;
+    const sameType = estimaciones.filter((e) => e.id_tipo_estimacion === selectedTipoNum);
+    return Math.max(0, ...sameType.map((e) => e.numero_estimacion)) + 1;
+  }, [estimaciones, editorForm.id_tipo_estimacion]);
+
+  // Cálculo financiero en vivo del modal de creación/edición
+  const editorPreview = useMemo(() => {
+    let importeBruto = 0;
+    for (const idConc of selectedConceptIds) {
+      const c = conceptosById[idConc];
+      const qty = Math.max(0, Number(cantidadesDraft[idConc] ?? 0) || 0);
+      if (c && qty > 0) {
+        importeBruto += qty * Number(c.precio_unitario ?? 0);
+      }
+    }
+
+    const defaultPct =
+      selectedContrato?.anticipos_por_ejercicio?.[0]?.porcentaje_amortizacion ??
+      DEFAULT_AMORTIZACION_PCT;
+    const amortSugerida = Number(((importeBruto * defaultPct) / 100).toFixed(2));
+    const amortActiva =
+      amortizacionManual !== null
+        ? Math.max(0, Number(amortizacionManual) || 0)
+        : amortSugerida;
+    const retAtraso = 0; // RF-SUP-05 derogado; se envía 0 por compatibilidad con API
+    const subtotal = Math.max(0, importeBruto - amortActiva);
+    const iva = Number((subtotal * TASA_IVA).toFixed(2));
+    const retSfp = Number((importeBruto * TASA_RETENCION_SFP).toFixed(2));
+    const montoNeto = Math.max(
+      0,
+      Number((subtotal + iva - retAtraso - retSfp).toFixed(2))
     );
-    setSuccessMsg(
-      `Estimación ${formatEstimacionNombre(item.tipo, item.numero)} reenviada a revisión (v${
-        item.versionSubsanacion + 1
-      }), preservando el historial de rechazos anteriores (RN-SUPT-07.2).`
+
+    return {
+      importeBruto,
+      defaultPct,
+      amortSugerida,
+      amortActiva,
+      subtotal,
+      iva,
+      retAtraso,
+      retSfp,
+      montoNeto,
+    };
+  }, [
+    selectedConceptIds,
+    conceptosById,
+    cantidadesDraft,
+    selectedContrato,
+    amortizacionManual,
+  ]);
+
+  const filteredConceptosCatalog = useMemo(() => {
+    const q = conceptSearch.trim().toLowerCase();
+    if (!q) return conceptosObra;
+    return conceptosObra.filter(
+      (c) =>
+        c.clave_concepto.toLowerCase().includes(q) ||
+        c.descripcion.toLowerCase().includes(q) ||
+        c.partida.toLowerCase().includes(q)
+    );
+  }, [conceptosObra, conceptSearch]);
+
+  const openCreateBorradorModal = () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setEditingEst(null);
+    const today = new Date().toISOString().slice(0, 10);
+    const defaultTipo =
+      tipoFilterId !== 'TODOS'
+        ? String(tipoFilterId)
+        : tiposEstimacion[0]
+        ? String(tiposEstimacion[0].id_tipo_estimacion)
+        : '';
+
+    setEditorForm({
+      id_tipo_estimacion: defaultTipo,
+      periodo_inicio: today,
+      periodo_fin: today,
+      retencion_atraso: '0',
+    });
+    setAmortizacionManual(null);
+    setConceptSearch('');
+    setSelectedConceptIds([]);
+    setCantidadesDraft({});
+    setShowEditorModal(true);
+  };
+
+  const openEditOrSubsanarModal = async (est: BackendEstimacion) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBusyEstId(est.id_estimacion);
+    try {
+      const detalle = await estimacionesService.getDetalle(est.id_estimacion);
+      setEditingEst(est);
+      setEditorForm({
+        id_tipo_estimacion: String(est.id_tipo_estimacion),
+        periodo_inicio: est.periodo_inicio,
+        periodo_fin: est.periodo_fin,
+        retencion_atraso: String(est.retencion_atraso ?? 0),
+      });
+      setAmortizacionManual(String(est.monto_amortizacion ?? 0));
+      setConceptSearch('');
+      const ids = detalle.detalles.map((d) => d.id_obra_concepto);
+      const qtyMap: Record<number, string> = {};
+      for (const d of detalle.detalles) {
+        qtyMap[d.id_obra_concepto] = String(d.cantidad_estimada);
+      }
+      setSelectedConceptIds(ids);
+      setCantidadesDraft(qtyMap);
+      setShowEditorModal(true);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo cargar el detalle de la estimación para edición.'
+      );
+    } finally {
+      setBusyEstId(null);
+    }
+  };
+
+  const toggleConceptSelection = (idConcepto: number) => {
+    setSelectedConceptIds((prev) =>
+      prev.includes(idConcepto)
+        ? prev.filter((id) => id !== idConcepto)
+        : [...prev, idConcepto]
     );
   };
 
-  const handleSubmitCfdi = (e: React.FormEvent) => {
+  const handleSaveEditor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    if (!idObraNum) {
+      setErrorMsg('Selecciona una obra válida antes de guardar una estimación.');
+      return;
+    }
+
+    const detallesPayload = selectedConceptIds
+      .map((idConc) => ({
+        id_obra_concepto: idConc,
+        cantidad_estimada: Number(cantidadesDraft[idConc] ?? 0),
+      }))
+      .filter((d) => !Number.isNaN(d.cantidad_estimada) && d.cantidad_estimada > 0);
+
+    const errs: Record<string, string> = {};
+    if (!editingEst) {
+      if (!editorForm.id_tipo_estimacion) {
+        errs.id_tipo_estimacion = 'Selecciona el tipo de estimación.';
+      }
+      if (!editorForm.periodo_inicio) {
+        errs.periodo_inicio = 'Captura la fecha de inicio.';
+      }
+      if (!editorForm.periodo_fin) {
+        errs.periodo_fin = 'Captura la fecha de fin.';
+      } else if (editorForm.periodo_inicio && editorForm.periodo_fin < editorForm.periodo_inicio) {
+        errs.periodo_fin = 'La fecha de fin no puede ser anterior al inicio.';
+      }
+    }
+    if (detallesPayload.length === 0) {
+      errs.conceptos =
+        'Selecciona al menos un concepto y captura una cantidad mayor a 0 en "De esta estimación".';
+    }
+    setEditorFieldErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+
+    setSavingEditor(true);
+    const opName = editingEst ? 'Corregir estimación' : 'Crear borrador de estimación';
+    try {
+      if (editingEst) {
+        await estimacionesService.corregirEstimacion(editingEst.id_estimacion, {
+          monto_amortizacion: editorPreview.amortActiva,
+          retencion_atraso: 0,
+          detalles: detallesPayload,
+        });
+        const msg = `Estimación #${editingEst.numero_estimacion} actualizada correctamente (lista para envío a revisión).`;
+        setSuccessMsg(msg);
+        notifySuccess(opName, msg);
+      } else {
+        const created = await estimacionesService.createBorrador({
+          id_obra: idObraNum,
+          id_tipo_estimacion: Number(editorForm.id_tipo_estimacion),
+          numero_estimacion: siguienteNumeroParaTipo,
+          periodo_inicio: editorForm.periodo_inicio,
+          periodo_fin: editorForm.periodo_fin,
+          monto_amortizacion: editorPreview.amortActiva,
+          retencion_atraso: 0,
+          detalles: detallesPayload,
+        });
+        const msg = `Borrador de Estimación #${created.numero_estimacion} guardado (RNF-USA-01).`;
+        setSuccessMsg(msg);
+        notifySuccess(opName, msg);
+      }
+
+      setShowEditorModal(false);
+      setEditingEst(null);
+      await loadEstimacionesData();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo guardar la estimación en el servidor.';
+      setErrorMsg(msg);
+      notifyError(opName, msg);
+    } finally {
+      setSavingEditor(false);
+    }
+  };
+
+  const handleDeleteBorrador = async (est: BackendEstimacion) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBusyEstId(est.id_estimacion);
+    try {
+      await estimacionesService.deleteBorrador(est.id_estimacion);
+      const msg = `Borrador de Estimación #${est.numero_estimacion} eliminado correctamente.`;
+      setSuccessMsg(msg);
+      notifySuccess('Eliminar borrador', msg);
+      await loadEstimacionesData();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo eliminar el borrador.';
+      setErrorMsg(msg);
+      notifyError('Eliminar borrador', msg);
+    } finally {
+      setBusyEstId(null);
+    }
+  };
+
+  const handleEnviarRevision = async (est: BackendEstimacion) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBusyEstId(est.id_estimacion);
+    try {
+      await estimacionesService.enviarRevision(est.id_estimacion);
+      const msg = `Estimación #${est.numero_estimacion} enviada a EN_REVISION para dictamen de Supervisión.`;
+      setSuccessMsg(msg);
+      notifySuccess('Enviar estimación a revisión', msg);
+      await loadEstimacionesData();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo enviar la estimación a revisión.';
+      setErrorMsg(msg);
+      notifyError('Enviar estimación a revisión', msg);
+    } finally {
+      setBusyEstId(null);
+    }
+  };
+
+  const handleConfirmSatFirma = async (payload: SatFirmaPayload) => {
+    if (!firmaIntent) return;
+
+    if (firmaIntent.kind === 'DICTAMINAR') {
+      const { est, decision } = firmaIntent;
+      const rev = await estimacionesService.dictaminar(est.id_estimacion, {
+        estatus_dictamen: decision,
+        correo_confirmacion: payload.correo_confirmacion,
+        password_confirmacion: payload.password_confirmacion,
+        monto_autorizado_neto:
+          decision === 'APROBADA' ? Number(est.monto_neto) : undefined,
+        observaciones_rechazo:
+          decision === 'RECHAZADA' ? payload.motivo : undefined,
+      });
+
+      const qualityNote =
+        rev.advertencias_calidad.length > 0
+          ? ` (${rev.advertencias_calidad.length} advertencia(s) de calidad registradas)`
+          : '';
+      const msg =
+        decision === 'APROBADA'
+          ? `Estimación #${est.numero_estimacion} APROBADA con firma SAT de Supervisión${qualityNote}.`
+          : `Estimación #${est.numero_estimacion} RECHAZADA y devuelta a Superintendente para subsanación.`;
+      setSuccessMsg(msg);
+      notifySuccess(
+        decision === 'APROBADA' ? 'Dictamen SAT (Aprobada)' : 'Dictamen SAT (Rechazada)',
+        msg
+      );
+    } else if (firmaIntent.kind === 'AUTORIZAR_PAGO') {
+      const { est } = firmaIntent;
+      await estimacionesService.autorizarPago(est.id_estimacion, {
+        correo_confirmacion: payload.correo_confirmacion,
+        password_confirmacion: payload.password_confirmacion,
+      });
+      const msg = `Estimación #${est.numero_estimacion} marcada como AUTORIZADA_PAGO con firma SAT del Residente (pendiente CFDI y registro manual de pago).`;
+      setSuccessMsg(msg);
+      notifySuccess('Autorización de pago SAT', msg);
+    }
+
+    setFirmaIntent(null);
+    await loadEstimacionesData();
+  };
+
+  const handleUploadCfdi = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cfdiTarget) return;
-    setErrorMsg(null);
+    setCfdiError(null);
 
-    const uuidNorm = cfdiUuid.trim().toUpperCase();
-    const montoCapturado = Number(cfdiMonto);
-
-    if (!uuidNorm || uuidNorm.length < 12) {
-      setErrorMsg('Captura un folio fiscal (UUID del SAT) válido (RN-SUPT-06.1).');
-      return;
+    const monto = Number(cfdiMonto);
+    const errs: Record<string, string> = {};
+    if (!cfdiUuid.trim()) {
+      errs.cfdiUuid = 'Captura el Folio Fiscal UUID del comprobante CFDI.';
     }
-
-    if (estimaciones.some((est) => est.uuidFiscal?.toUpperCase() === uuidNorm)) {
-      setErrorMsg(
-        `El folio fiscal UUID "${uuidNorm}" ya fue registrado anteriormente (RN-SUPT-06.1).`
-      );
-      return;
+    if (!cfdiMonto || Number.isNaN(monto) || monto <= 0) {
+      errs.cfdiMonto = 'El monto de la factura debe ser mayor a $0 MXN.';
     }
-
-    const hasPdf = cfdiFiles.some((f) => f.name.toLowerCase().endsWith('.pdf'));
-    const hasXml = cfdiFiles.some((f) => f.name.toLowerCase().endsWith('.xml'));
-    if (!hasPdf || !hasXml) {
-      setErrorMsg(
-        'Par fiscal obligatorio (RN-SUPT-06.1): debes adjuntar tanto el archivo .pdf como el .xml del CFDI.'
-      );
-      return;
+    if (cfdiPdfFiles.length === 0) {
+      errs.cfdiPdf = 'Adjunta el archivo PDF del CFDI.';
     }
-
-    if (Number.isNaN(montoCapturado) || montoCapturado < 0) {
-      setErrorMsg('El monto de factura no puede ser negativo.');
-      return;
+    if (cfdiXmlFiles.length === 0) {
+      errs.cfdiXml = 'Adjunta el archivo XML timbrado del CFDI.';
     }
+    setCfdiFieldErrors(errs);
+    if (Object.keys(errs).length > 0) return;
 
-    if (Math.abs(montoCapturado - cfdiTarget.montoNeto) > 0.01) {
-      setErrorMsg(
-        `Descuadre financiero (RN-SUPT-06.2): el monto de factura (${formatMXN(
-          montoCapturado
-        )}) debe coincidir exactamente con el Total neto autorizado (${formatMXN(
-          cfdiTarget.montoNeto
-        )}).`
-      );
-      return;
+    setUploadingCfdi(true);
+    try {
+      await estimacionesService.uploadFacturacionCfdi({
+        idEstimacion: cfdiTarget.id_estimacion,
+        folioFiscalUuid: cfdiUuid.trim(),
+        montoFactura: monto,
+        archivoPdf: cfdiPdfFiles[0],
+        archivoXml: cfdiXmlFiles[0],
+      });
+      const msg = `Factura CFDI (${cfdiUuid.trim()}) registrada para Estimación #${cfdiTarget.numero_estimacion}. Ya puede registrarse el pago manual.`;
+      setSuccessMsg(msg);
+      notifySuccess('Carga de factura CFDI', msg);
+      setCfdiTarget(null);
+      setCfdiUuid('');
+      setCfdiMonto('');
+      setCfdiPdfFiles([]);
+      setCfdiXmlFiles([]);
+      await loadEstimacionesData();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo cargar el comprobante fiscal CFDI en el servidor.';
+      setCfdiError(msg);
+      notifyError('Carga de factura CFDI', msg);
+    } finally {
+      setUploadingCfdi(false);
     }
-
-    setEstimaciones((prev) =>
-      prev.map((est) =>
-        est.id === cfdiTarget.id
-          ? {
-              ...est,
-              estado: 'LIQUIDADA',
-              uuidFiscal: uuidNorm,
-              archivosFiscales: cfdiFiles.map((f) => f.name),
-            }
-          : est
-      )
-    );
-    setSuccessMsg(
-      `CFDI (${uuidNorm}) validado y asociado a ${formatEstimacionNombre(
-        cfdiTarget.tipo,
-        cfdiTarget.numero
-      )}. Estatus actualizado a LIQUIDADA.`
-    );
-    setCfdiTarget(null);
-    setCfdiUuid('');
-    setCfdiMonto('');
-    setCfdiFiles([]);
   };
+
+  const handleRegistrarPago = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pagoTarget) return;
+    setPagoError(null);
+
+    const monto = Number(pagoMonto);
+    const errs: Record<string, string> = {};
+    if (!pagoFecha) {
+      errs.pagoFecha = 'Selecciona la fecha de pago.';
+    }
+    if (!pagoMonto || Number.isNaN(monto) || monto <= 0) {
+      errs.pagoMonto = 'El monto pagado debe ser mayor a $0 MXN.';
+    }
+    if (!pagoReferencia.trim()) {
+      errs.pagoReferencia = 'Captura la referencia bancaria o folio de transferencia.';
+    }
+    setPagoFieldErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+
+    setSavingPago(true);
+    try {
+      await estimacionesService.registrarPago({
+        id_estimacion: pagoTarget.id_estimacion,
+        folio_estimacion: pagoReferencia.trim(),
+        monto_pagado: monto,
+        fecha_pago: pagoFecha,
+      });
+      const msg = `Pago manual registrado (${pagoReferencia.trim()}). La Estimación #${pagoTarget.numero_estimacion} pasó a LIQUIDADA (RF-RES-06).`;
+      setSuccessMsg(msg);
+      notifySuccess('Registrar pago manual', msg);
+      setPagoTarget(null);
+      setPagoReferencia('');
+      setPagoMonto('');
+      await loadEstimacionesData();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo registrar el pago manual en el servidor.';
+      setPagoError(msg);
+      notifyError('Registrar pago manual', msg);
+    } finally {
+      setSavingPago(false);
+    }
+  };
+
+  const handleExportExcel = async (est: BackendEstimacion) => {
+    setBusyEstId(est.id_estimacion);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await exportarEstimacionExcel(est.id_estimacion);
+      const msg = `Carátula exportada desde FastAPI (${res.fileName}).`;
+      setSuccessMsg(msg);
+      notifySuccess('Exportar estimación Excel', msg);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo exportar la estimación en formato Excel (.xlsx).';
+      setErrorMsg(msg);
+      notifyError('Exportar estimación Excel', msg);
+    } finally {
+      setBusyEstId(null);
+    }
+  };
+
+  // Totales del listado cargado
+  const resumenTotales = useMemo(() => {
+    const bruto = estimaciones.reduce((s, e) => s + Number(e.monto_bruto ?? 0), 0);
+    const neto = estimaciones.reduce((s, e) => s + Number(e.monto_neto ?? 0), 0);
+    const liquidadas = estimaciones
+      .filter((e) => e.clave_estatus === 'LIQUIDADA')
+      .reduce((s, e) => s + Number(e.monto_neto ?? 0), 0);
+    return { bruto, neto, liquidadas };
+  }, [estimaciones]);
 
   return (
     <div className="space-y-5">
@@ -1080,105 +761,98 @@ export const EstimacionesPage: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
-            {contratoConsulta.noContrato} · Candado Avance Financiero ≤ Avance Físico Real (
-            {avanceFisicoVigente}%)
+            {hasSelectedObra
+              ? `Obra #${selectedObra.id} · Contrato ${selectedContrato?.numero_contrato ?? selectedObra.contrato} · Ciclo financiero y CFDI`
+              : 'Módulo de Estimaciones y Pagos'}
           </p>
           <h1 className="text-2xl font-normal text-fg tracking-tight mt-0.5">
-            Estimaciones de obra y facturación
+            Estimaciones y Control de Pagos
           </h1>
         </div>
 
-        {isSuperintendente && (
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleOpenCreateModal}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold cursor-pointer self-start"
+            disabled={loading}
+            onClick={() => void loadEstimacionesData()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-line-strong bg-surface hover:border-brand text-xs font-medium text-fg-soft cursor-pointer disabled:opacity-50"
           >
-            <Plus className="w-4 h-4" />
-            <span>Nueva estimación</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Actualizar</span>
           </button>
-        )}
-      </div>
 
-      {/* Barra comparativa Físico vs Financiero + Datos base del contrato */}
-      <div className="bg-surface border border-line rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-        <div>
-          <p className="text-[11px] text-fg-muted">Avance físico real (tope legal)</p>
-          <p className="text-xl font-semibold text-accent mt-0.5">{avanceFisicoVigente}%</p>
-          <p className="text-[10px] text-fg-muted mt-0.5">
-            Programado: {selectedObra.avanceProgramado}%
-          </p>
-        </div>
-        <div>
-          <p className="text-[11px] text-fg-muted">Avance financiero ejercido</p>
-          <p className="text-xl font-semibold text-fg mt-0.5">{avanceFinancieroActual}%</p>
-          <p className="text-[10px] text-fg-muted mt-0.5">
-            {formatMXN(acumuladoEjercidoBruto)} de {formatMXN(contratoConsulta.montoContrato)}
-          </p>
-        </div>
-        <div>
-          <p className="text-[11px] text-fg-muted">Margen disponible para estimar</p>
-          <p className="text-xl font-semibold text-ok-fg mt-0.5">
-            {formatMXN(
-              Math.max(
-                0,
-                (avanceFisicoVigente / 100) * contratoConsulta.montoContrato -
-                  acumuladoEjercidoBruto
-              )
-            )}
-          </p>
-        </div>
-        <div>
-          <p className="text-[11px] text-fg-muted">Anticipo / Amortización default</p>
-          <p className="text-sm font-semibold text-fg mt-1">
-            {formatMXN(contratoConsulta.montoAnticipo)} ({contratoConsulta.porcentajeAmortizacionDefault}%/est.)
-          </p>
-          <p className="text-[10px] text-fg-muted font-mono mt-0.5">
-            Fianza: {contratoConsulta.noFianzaAnticipo}
-          </p>
+          {isSuperintendente && (
+            <button
+              type="button"
+              disabled={!idObraNum}
+              onClick={openCreateBorradorModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Nueva estimación (Borrador)</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Selector / Filtro de Tipo de estimación con numeración independiente */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="tablist"
-          aria-label="Filtrar por tipo de estimación"
-          className="flex flex-wrap items-center gap-2 text-xs"
-        >
-          {(
-            [
-              { id: 'TODOS', label: 'Todas' },
-              { id: 'ORDINARIO', label: 'Ordinarias' },
-              { id: 'CANTIDADES_ADICIONALES', label: 'Cantidades Adicionales' },
-              { id: 'EXTRAORDINARIO', label: 'Extraordinarias' },
-            ] as const
-          ).map((tab) => {
-            const active = tipoFilter === tab.id;
+      {/* Tarjetas de resumen financiero */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+        <div className="bg-surface border border-line rounded-xl p-4">
+          <span className="text-fg-muted block">Total Bruto Estimado</span>
+          <strong className="text-lg text-fg mt-0.5 block">
+            {formatMXN(resumenTotales.bruto)}
+          </strong>
+          <span className="text-[10px] text-fg-muted">
+            {estimaciones.length} estimación(es) en filtro actual
+          </span>
+        </div>
+        <div className="bg-surface border border-line rounded-xl p-4">
+          <span className="text-fg-muted block">Total Neto (IVA 16% · Ret. 0.5% SFP)</span>
+          <strong className="text-lg text-accent mt-0.5 block">
+            {formatMXN(resumenTotales.neto)}
+          </strong>
+          <span className="text-[10px] text-fg-muted">Calculado por FastAPI</span>
+        </div>
+        <div className="bg-surface border border-line rounded-xl p-4">
+          <span className="text-fg-muted block">Monto Liquidado</span>
+          <strong className="text-lg text-ok-fg mt-0.5 block">
+            {formatMXN(resumenTotales.liquidadas)}
+          </strong>
+          <span className="text-[10px] text-fg-muted">Pagos manuales confirmados (RF-RES-06)</span>
+        </div>
+      </div>
+
+      {/* Alertas de plazo de 15 días (RF-SUP-06) */}
+      {alertasPlazo.length > 0 && (
+        <div className="space-y-2">
+          {alertasPlazo.map((alerta) => {
+            const isCritical = alerta.dias_transcurridos >= 15;
             return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setTipoFilter(tab.id)}
-                className={`px-3 py-1.5 rounded-lg border font-medium transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-brand text-white border-brand'
-                    : 'bg-surface border-line-strong text-fg-soft hover:border-brand'
+              <div
+                key={alerta.id_revision}
+                role="alert"
+                className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  isCritical
+                    ? 'bg-danger-bg border-danger-line text-danger-fg'
+                    : 'bg-warn-bg border-warn-line text-warn-fg'
                 }`}
               >
-                {tab.label} ({conteosPorTipo[tab.id]})
-              </button>
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 shrink-0" />
+                  <span>
+                    <strong>Estimación #{alerta.numero_estimacion}:</strong> {alerta.mensaje}
+                  </span>
+                </div>
+                <span className="font-mono font-semibold text-[11px]">
+                  {alerta.dias_transcurridos} días transcurridos · {alerta.nivel_alerta}
+                </span>
+              </div>
             );
           })}
         </div>
-        <span className="text-[11px] text-fg-muted">
-          Numeración independiente por tipo (Ordinaria #1, Extraordinaria #1, etc.)
-        </span>
-      </div>
+      )}
 
-      {/* Alertas */}
+      {/* Feedback */}
       {errorMsg && (
         <div
           role="alert"
@@ -1191,7 +865,7 @@ export const EstimacionesPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setErrorMsg(null)}
-            className="underline cursor-pointer shrink-0"
+            className="underline cursor-pointer"
           >
             Cerrar
           </button>
@@ -1207,952 +881,955 @@ export const EstimacionesPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setSuccessMsg(null)}
-            className="underline cursor-pointer shrink-0"
+            className="underline cursor-pointer"
           >
             Cerrar
           </button>
         </div>
       )}
 
+      {/* Filtros por tipo de estimación */}
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <button
+          type="button"
+          onClick={() => {
+            setLoading(true);
+            setTipoFilterId('TODOS');
+          }}
+          className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
+            tipoFilterId === 'TODOS'
+              ? 'bg-brand text-white'
+              : 'bg-surface border border-line text-fg-soft hover:border-brand'
+          }`}
+        >
+          Todas
+        </button>
+        {tiposEstimacion.map((t) => (
+          <button
+            key={t.id_tipo_estimacion}
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              setTipoFilterId(t.id_tipo_estimacion);
+            }}
+            className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
+              tipoFilterId === t.id_tipo_estimacion
+                ? 'bg-brand text-white'
+                : 'bg-surface border border-line text-fg-soft hover:border-brand'
+            }`}
+          >
+            {t.nombre}
+          </button>
+        ))}
+      </div>
+
       {/* Listado de Estimaciones */}
-      <div className="space-y-3">
-        {estimacionesFiltradas.length === 0 ? (
-          <div className="bg-surface border border-line rounded-xl p-8 text-center text-xs text-fg-muted">
-            No hay estimaciones registradas para el tipo seleccionado.
-          </div>
-        ) : (
-          estimacionesFiltradas.map((est) => {
-            const isAlertCritica =
-              est.estado === 'EN_REVISION' &&
-              est.diasEnRevision >= BUSINESS_CONSTANTS.PLAZO_REVISION_ESTIMACION_DIAS;
-            const isAlertPreventiva =
-              est.estado === 'EN_REVISION' &&
-              est.diasEnRevision >= 10 &&
-              est.diasEnRevision < BUSINESS_CONSTANTS.PLAZO_REVISION_ESTIMACION_DIAS;
+      {loading ? (
+        <div className="bg-surface border border-line rounded-xl p-10 flex flex-col items-center justify-center gap-2 text-xs text-fg-muted">
+          <Loader2 className="w-5 h-5 animate-spin text-accent" />
+          <span>Consultando estimaciones en FastAPI...</span>
+        </div>
+      ) : !idObraNum ? (
+        <div className="bg-surface border border-line rounded-xl p-10 text-center text-xs text-fg-muted">
+          Selecciona una obra en &quot;Mis Obras&quot; para gestionar sus estimaciones.
+        </div>
+      ) : estimaciones.length === 0 ? (
+        <div className="bg-surface border border-line rounded-xl p-10 text-center space-y-2 text-xs text-fg-muted">
+          <Calculator className="w-7 h-7 mx-auto text-fg-muted" />
+          <p className="font-semibold text-fg">Sin estimaciones registradas</p>
+          <p>
+            No hay estimaciones para el filtro actual.
+            {isSuperintendente ? ' Crea un borrador con "Nueva estimación (Borrador)".' : ''}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {estimaciones.map((est) => {
+            const statusClave = (est.clave_estatus ?? 'BORRADOR') as BadgeVariant;
+            const tipoNombre =
+              tiposById[est.id_tipo_estimacion]?.nombre ??
+              est.clave_tipo_estimacion ??
+              'Estimación';
+            const factura = facturasByEstId[est.id_estimacion];
+            const isBusy = busyEstId === est.id_estimacion;
+
+            const isBorrador = statusClave === 'BORRADOR';
+            const isRechazada = statusClave === 'RECHAZADA';
+            const isEnRevision = statusClave === 'EN_REVISION';
+            const isAprobada = statusClave === 'APROBADA';
+            const isAutorizadaPago = statusClave === 'AUTORIZADA_PAGO';
 
             return (
-              <div
-                key={est.id}
-                className="bg-surface border border-line rounded-xl p-5 space-y-3"
+              <article
+                key={est.id_estimacion}
+                className="bg-surface border border-line rounded-xl p-5 space-y-3.5 text-xs"
               >
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-fg">
-                        {formatEstimacionNombre(est.tipo, est.numero)}
+                      <span className="text-sm font-bold text-accent">
+                        {tipoNombre} #{est.numero_estimacion}
                       </span>
-                      <StatusBadge status={est.estado as BadgeVariant} />
-                      <span className="px-2 py-0.5 rounded bg-subtle text-[10px] font-semibold text-fg-soft">
-                        {est.tipo} · v{est.versionSubsanacion}
+                      <StatusBadge status={statusClave} />
+                      <span className="px-2 py-0.5 rounded bg-subtle text-[10px] font-mono text-fg-muted">
+                        ID #{est.id_estimacion} · v{est.version_subsanacion}
                       </span>
-
-                      {isAlertCritica && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-danger-bg text-danger-fg text-[10px] font-semibold">
-                          <Clock className="w-3 h-3" />
-                          Plazo vencido ({est.diasEnRevision} días · RF-SUP-06)
-                        </span>
-                      )}
-                      {isAlertPreventiva && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-warn-bg text-warn-fg text-[10px] font-semibold">
-                          <Clock className="w-3 h-3" />
-                          Alerta preventiva: día {est.diasEnRevision} de 15
+                      {factura && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-info-bg text-accent text-[10px] font-semibold">
+                          <Receipt className="w-3 h-3" />
+                          CFDI: {factura.folio_fiscal}
                         </span>
                       )}
                     </div>
 
-                    <p className="text-xs text-fg-muted">
-                      Fecha: <strong>{est.fechaEstimacion}</strong> · Periodo:{' '}
-                      <strong>{est.periodoInicio}</strong> al <strong>{est.periodoFin}</strong>
-                    </p>
-                    <p className="text-[11px] text-fg-muted">
-                      Importe estimado: <strong>{formatMXN(est.importeEstimado)}</strong> ·
-                      Amortización: -{formatMXN(est.amortizacionEstimacion)} · IVA 16%:{' '}
-                      +{formatMXN(est.iva)} · Ret. 0.05% SFP: -{formatMXN(est.retencionSfp)}
-                      {est.retencionAtraso > 0
-                        ? ` · Ret. atraso: -${formatMXN(est.retencionAtraso)}`
-                        : ''}
-                    </p>
-
-                    {est.uuidFiscal && (
-                      <p className="text-[11px] font-mono text-ok-fg">
-                        CFDI UUID: {est.uuidFiscal} ({est.archivosFiscales?.join(', ')})
-                      </p>
-                    )}
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-fg-muted">
+                      <span>
+                        Periodo:{' '}
+                        <strong className="text-fg-soft">
+                          {est.periodo_inicio} al {est.periodo_fin}
+                        </strong>
+                      </span>
+                      <span>
+                        Presentación: <strong>{est.fecha_presentacion}</strong>
+                      </span>
+                      <span>
+                        Última modificación:{' '}
+                        <strong>{formatDateTime(est.fecha_ultima_modificacion)}</strong>
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-3 shrink-0">
-                    <div className="text-right">
-                      <p className="text-[10px] text-fg-muted uppercase">Total a pagar</p>
-                      <p className="text-base font-bold text-fg">{formatMXN(est.montoNeto)}</p>
+                  {/* Totales rápidos */}
+                  <div className="text-left lg:text-right shrink-0">
+                    <p className="text-[11px] text-fg-muted">
+                      Bruto: <strong>{formatMXN(est.monto_bruto)}</strong> · Amort.: -
+                      {formatMXN(est.monto_amortizacion)} · IVA: +{formatMXN(est.iva)} · SFP 0.5%: -
+                      {formatMXN(est.retencion_sfp)}
+                    </p>
+                    <p className="text-base font-bold text-ok-fg mt-0.5">
+                      Neto: {formatMXN(est.monto_neto)}
+                    </p>
+                  </div>
+                </div>
+
+                {/* RF-SUPT-07: Motivo de rechazo visible directamente en el listado cuando estado === RECHAZADA */}
+                {isRechazada && est.ultimo_motivo_rechazo && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-lg bg-danger-bg/60 border border-danger-line text-danger-fg flex items-start gap-2"
+                  >
+                    <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-semibold">Motivo del rechazo: </span>
+                      <span>{est.ultimo_motivo_rechazo}</span>
                     </div>
+                  </div>
+                )}
+
+                {/* RF-SUP-01: Advertencias de pruebas de laboratorio rechazadas */}
+                {est.advertencias_calidad.length > 0 && (
+                  <div className="p-3 rounded-lg bg-warn-bg/60 border border-warn-line text-warn-fg flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-semibold">
+                        Advertencia de pruebas de laboratorio rechazadas:
+                      </p>
+                      <ul className="list-disc pl-4 text-[11px]">
+                        {est.advertencias_calidad.map((adv, idx) => (
+                          <li key={idx}>{adv}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )}
+
+                {/* Barra de acciones por rol y estatus */}
+                <div className="pt-3 border-t border-line flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDetailTargetId(est.id_estimacion)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-line-strong bg-canvas hover:border-brand font-medium text-fg-soft cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Ver carátula y revisiones</span>
+                    </button>
 
                     <button
                       type="button"
-                      onClick={() => setDetailTarget(est)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-line-strong hover:border-brand text-xs font-medium text-fg-soft cursor-pointer"
+                      disabled={isBusy}
+                      onClick={() => void handleExportExcel(est)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-line-strong bg-canvas hover:border-brand font-medium text-ok-fg cursor-pointer disabled:opacity-50"
                     >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Carátula y detalle</span>
+                      {isBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                      )}
+                      <span>Exportar Excel</span>
                     </button>
+                  </div>
 
-                    {isSupervisor && est.estado === 'EN_REVISION' && (
-                      <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {/* SUPERINTENDENTE: Editar / Eliminar borrador / Enviar a revisión */}
+                    {isSuperintendente && (isBorrador || isRechazada) && (
+                      <>
                         <button
                           type="button"
-                          onClick={() => requestDecision(est, 'RECHAZAR_SUP')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-danger-line text-danger-fg hover:bg-danger-bg text-xs font-semibold cursor-pointer"
+                          disabled={isBusy}
+                          onClick={() => void openEditOrSubsanarModal(est)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-line-strong hover:border-brand font-semibold text-fg-soft cursor-pointer disabled:opacity-50"
+                        >
+                          {isRechazada ? (
+                            <RotateCcw className="w-3.5 h-3.5 text-accent" />
+                          ) : (
+                            <Pencil className="w-3.5 h-3.5 text-accent" />
+                          )}
+                          <span>{isRechazada ? 'Subsanar estimación' : 'Editar borrador'}</span>
+                        </button>
+
+                        {isBorrador && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleDeleteBorrador(est)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-danger-line text-danger-fg hover:bg-danger-bg font-medium cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Eliminar borrador</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleEnviarRevision(est)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-white font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Enviar a revisión</span>
+                        </button>
+                      </>
+                    )}
+
+                    {/* SUPERVISOR: Dictamen (Aprobar / Rechazar con SatFirmaModal) */}
+                    {isSupervisor && isEnRevision && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFirmaIntent({
+                              kind: 'DICTAMINAR',
+                              est,
+                              decision: 'RECHAZADA',
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-danger-solid hover:bg-rose-700 text-white font-semibold cursor-pointer"
                         >
                           <XCircle className="w-3.5 h-3.5" />
-                          <span>Rechazar</span>
+                          <span>Rechazar (SAT)</span>
                         </button>
+
                         <button
                           type="button"
-                          onClick={() => requestDecision(est, 'APROBAR_SUP')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-ok-solid hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                          onClick={() =>
+                            setFirmaIntent({
+                              kind: 'DICTAMINAR',
+                              est,
+                              decision: 'APROBADA',
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-ok-solid hover:bg-emerald-700 text-white font-semibold cursor-pointer"
                         >
                           <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>Aprobar</span>
+                          <span>Aprobar (SAT)</span>
                         </button>
-                      </div>
+                      </>
                     )}
 
-                    {isSuperintendente && est.estado === 'RECHAZADA' && (
+                    {/* RESIDENTE: Autorizar pago con SatFirmaModal (APROBADA -> AUTORIZADA_PAGO) */}
+                    {isResidente && isAprobada && (
                       <button
                         type="button"
-                        onClick={() => handleSubsanar(est)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold cursor-pointer"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Subsanar y reenviar</span>
-                      </button>
-                    )}
-
-                    {isResidente && est.estado === 'APROBADA' && (
-                      <button
-                        type="button"
-                        onClick={() => requestDecision(est, 'AUTORIZAR_RES')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-white text-xs font-semibold cursor-pointer"
+                        onClick={() =>
+                          setFirmaIntent({ kind: 'AUTORIZAR_PAGO', est })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-white font-semibold cursor-pointer"
                       >
                         <ShieldCheck className="w-3.5 h-3.5" />
-                        <span>Autorizar pago</span>
+                        <span>Autorizar pago (SAT)</span>
                       </button>
                     )}
 
-                    {isSuperintendente && est.estado === 'AUTORIZADA_PAGO' && (
+                    {/* SUPERINTENDENTE: Subir CFDI (.pdf + .xml) cuando AUTORIZADA_PAGO sin factura */}
+                    {isSuperintendente && isAutorizadaPago && !factura && (
                       <button
                         type="button"
                         onClick={() => {
-                          setErrorMsg(null);
+                          setCfdiError(null);
+                          setCfdiUuid('');
+                          setCfdiMonto(String(est.monto_neto));
+                          setCfdiPdfFiles([]);
+                          setCfdiXmlFiles([]);
                           setCfdiTarget(est);
-                          setCfdiMonto(est.montoNeto.toFixed(2));
                         }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-ok-solid hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-white font-semibold cursor-pointer"
                       >
                         <FileUp className="w-3.5 h-3.5" />
-                        <span>Adjuntar CFDI (PDF + XML)</span>
+                        <span>Subir factura CFDI (PDF + XML)</span>
+                      </button>
+                    )}
+
+                    {/* RESIDENTE / ADMIN: Registro manual de pago (RF-RES-06) SOLO si AUTORIZADA_PAGO + factura registrada */}
+                    {canRegisterManualPayment && isAutorizadaPago && factura && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPagoError(null);
+                          setPagoFecha(new Date().toISOString().slice(0, 10));
+                          setPagoMonto(String(factura.monto_factura ?? est.monto_neto));
+                          setPagoReferencia('');
+                          setPagoTarget(est);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-ok-solid hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                      >
+                        <Banknote className="w-3.5 h-3.5" />
+                        <span>Registrar pago manual</span>
                       </button>
                     )}
                   </div>
                 </div>
-
-                {est.historial.length > 0 && (
-                  <div className="pt-3 border-t border-line space-y-1.5">
-                    <p className="text-[10px] font-semibold uppercase text-fg-muted">
-                      Historial de dictámenes (inmutable)
-                    </p>
-                    {est.historial.map((h, i) => (
-                      <div
-                        key={`${est.id}-hist-${i}`}
-                        className="text-[11px] flex flex-wrap items-center gap-2 text-fg-soft"
-                      >
-                        <span className="font-semibold">v{h.version}</span>
-                        <span
-                          className={
-                            h.dictamen === 'APROBADA'
-                              ? 'text-ok-fg font-semibold'
-                              : 'text-danger-fg font-semibold'
-                          }
-                        >
-                          {h.dictamen}
-                        </span>
-                        <span className="text-fg-muted">
-                          · {h.fecha} · {h.actor}:
-                        </span>
-                        <span>{h.observaciones}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              </article>
             );
-          })
-        )}
-      </div>
+          })}
+        </div>
+      )}
 
-      {/* MODAL 1: CREAR NUEVA ESTIMACIÓN */}
-      {showCreateModal && (
+      {/* MODAL 1: CREAR BORRADOR / CORREGIR ESTIMACIÓN */}
+      {showEditorModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setShowCreateModal(false)}
+          onClick={() => !savingEditor && setShowEditorModal(false)}
         >
           <form
-            onSubmit={handleCreateEstimacion}
+            onSubmit={(e) => void handleSaveEditor(e)}
             onClick={(e) => e.stopPropagation()}
-            className="bg-surface border border-line rounded-xl max-w-5xl w-full p-5 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto text-xs"
+            className="bg-surface border border-line rounded-xl max-w-4xl w-full p-5 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto text-xs"
           >
             <div className="flex items-start justify-between gap-3 border-b border-line pb-3">
-              <div className="flex items-center gap-2">
-                <Calculator className="w-5 h-5 text-accent shrink-0" />
-                <div>
-                  <h3 className="text-sm font-semibold text-fg">
-                    Nueva Estimación · {formatEstimacionNombre(newForm.tipo, siguienteNumeroPorTipo)}
-                  </h3>
-                  <p className="text-[11px] text-fg-muted">
-                    Selecciona los conceptos de esta estimación y ajusta si es necesario la
-                    amortización del anticipo (precargada al {ejercicioAmortizacion.pct}% topada al
-                    saldo del año {ejercicioAmortizacion.anio}).
-                  </p>
-                </div>
+              <div>
+                <h3 className="text-sm font-semibold text-fg">
+                  {editingEst
+                    ? `Corregir / Subsanar Estimación #${editingEst.numero_estimacion}`
+                    : `Nuevo Borrador · Estimación #${siguienteNumeroParaTipo}`}
+                </h3>
+                <p className="text-[11px] text-fg-muted mt-0.5">
+                  Busca y selecciona los conceptos de obra capturando únicamente la cantidad
+                  &quot;De esta estimación&quot;. Guardado manual como BORRADOR (RNF-USA-01).
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="p-1 text-fg-muted hover:text-fg cursor-pointer"
+                disabled={savingEditor}
+                onClick={() => setShowEditorModal(false)}
                 aria-label="Cerrar"
+                className="p-1 text-fg-muted hover:text-fg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Bloque de Carátula en 3 columnas */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              {/* Columna 1: Datos generales del contrato y estimación */}
-              <div className="p-4 rounded-xl bg-canvas border border-line space-y-2.5">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-accent">
-                  1. Datos del Contrato y Estimación
-                </p>
-
-                <div className="space-y-1.5 text-[11px]">
-                  <div className="flex justify-between gap-2">
-                    <span className="text-fg-muted">No. Contrato (✓):</span>
-                    <span className="font-semibold text-fg">{contratoConsulta.noContrato}</span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-fg-muted">Contratista (✓):</span>
-                    <span className="font-medium text-fg text-right">
-                      {contratoConsulta.razonSocial}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-fg-muted">RFC (✓):</span>
-                    <span className="font-mono text-fg">{contratoConsulta.rfc}</span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-fg-muted">No. Fianza Anticipo (✓):</span>
-                    <span className="font-mono text-fg">{contratoConsulta.noFianzaAnticipo}</span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-fg-muted">Numeración (Ⓒ):</span>
-                    <span className="font-bold text-accent">
-                      {formatEstimacionNombre(newForm.tipo, siguienteNumeroPorTipo)}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="pt-2 border-t border-line space-y-2">
-                  <div>
-                    <label className="block text-[10px] text-fg-muted mb-1">
-                      Tipo de estimación *
-                    </label>
-                    <select
-                      value={newForm.tipo}
-                      onChange={(e) =>
-                        setNewForm({ ...newForm, tipo: e.target.value as EstimacionTipo })
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-line-strong bg-surface cursor-pointer"
-                    >
-                      <option value="ORDINARIO">Ordinaria (catálogo original)</option>
-                      <option value="CANTIDADES_ADICIONALES">Cantidades Adicionales</option>
-                      <option value="EXTRAORDINARIO">Extraordinaria (APU)</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] text-fg-muted mb-1">
-                      Fecha de estimación *
-                    </label>
-                    <input
-                      type="date"
-                      value={newForm.fechaEstimacion}
-                      onChange={(e) =>
-                        setNewForm({ ...newForm, fechaEstimacion: e.target.value })
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-line-strong bg-surface"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] text-fg-muted mb-1">Periodo inicio</label>
-                      <input
-                        type="date"
-                        value={newForm.periodoInicio}
-                        onChange={(e) =>
-                          setNewForm({ ...newForm, periodoInicio: e.target.value })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-line-strong bg-surface"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-fg-muted mb-1">Periodo fin</label>
-                      <input
-                        type="date"
-                        value={newForm.periodoFin}
-                        onChange={(e) =>
-                          setNewForm({ ...newForm, periodoFin: e.target.value })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-line-strong bg-surface"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Columna 2: Control presupuestal y Amortización Editable (10% precargado, topado al saldo del año) */}
-              <div className="p-4 rounded-xl bg-canvas border border-line space-y-2.5">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-accent">
-                  2. Importes y Amortización del Anticipo
-                </p>
-
-                <div className="space-y-1.5 text-[11px]">
-                  <div className="flex justify-between">
-                    <span className="text-fg-muted">Monto del contrato (✓):</span>
-                    <span className="font-semibold">{formatMXN(contratoConsulta.montoContrato)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-fg-muted">Anticipo año {ejercicioAmortizacion.anio}:</span>
-                    <span className="font-semibold">{formatMXN(ejercicioAmortizacion.montoAnio)}</span>
-                  </div>
-
-                  <div className="border-t border-line my-1.5 pt-1.5 space-y-1.5">
-                    <div className="flex justify-between">
-                      <span className="text-fg-muted">Importe estimado (Ⓒ):</span>
-                      <span className="font-bold text-accent">
-                        {formatMXN(caratulaEnVivo.importeEstimado)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-fg-muted">Acumulado anterior (✓):</span>
-                      <span>{formatMXN(caratulaEnVivo.acumuladoAnterior)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-fg-muted">Acumulado actual (Ⓒ):</span>
-                      <span className="font-semibold">
-                        {formatMXN(caratulaEnVivo.acumuladoActual)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-fg-muted">Saldo por estimar (Ⓒ):</span>
-                      <span className="font-semibold text-ok-fg">
-                        {formatMXN(caratulaEnVivo.saldoPorEstimar)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Campo editable de Amortización del anticipo */}
-                  <div className="border-t border-line my-1.5 pt-2 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="text-[10px] font-semibold text-fg-soft">
-                        Amortización anticipo MXN (precargada {ejercicioAmortizacion.pct}%)
-                      </label>
-                      {amortizacionManual !== null && (
-                        <button
-                          type="button"
-                          onClick={() => setAmortizacionManual(null)}
-                          className="text-[10px] text-accent hover:underline cursor-pointer"
-                        >
-                          Usar {ejercicioAmortizacion.pct}%
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      type="number"
-                      min={0}
-                      max={ejercicioAmortizacion.saldoPorAmortizarAnio}
-                      step="0.01"
-                      value={
-                        amortizacionManual !== null
-                          ? amortizacionManual
-                          : ejercicioAmortizacion.sugerida.toFixed(2)
-                      }
-                      onKeyDown={blockNegativeKey}
-                      onChange={(e) => setAmortizacionManual(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-line-strong bg-surface text-right font-semibold text-warn-fg"
-                    />
-                    <p className="text-[10px] text-fg-muted">
-                      Saldo por amortizar ({ejercicioAmortizacion.anio}):{' '}
-                      <strong className="text-fg">
-                        {formatMXN(ejercicioAmortizacion.saldoPorAmortizarAnio)}
-                      </strong>
-                    </p>
-                    <div className="flex justify-between">
-                      <span className="text-fg-muted">Saldo global tras esta est.:</span>
-                      <span className="font-semibold">
-                        {formatMXN(caratulaEnVivo.saldoPorAmortizar)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Columna 3: IVA, Retenciones y Total Neto */}
-              <div className="p-4 rounded-xl bg-canvas border border-line flex flex-col justify-between gap-3">
-                <div className="space-y-2.5">
-                  <p className="text-[10px] font-semibold uppercase tracking-wider text-accent">
-                    3. Impuestos, Retenciones y Total
-                  </p>
-
-                  <div className="space-y-2 text-[11px]">
-                    <div className="flex justify-between">
-                      <span className="text-fg-muted">Subtotal (Est. − Amort.):</span>
-                      <span className="font-medium">
-                        {formatMXN(
-                          Math.max(
-                            0,
-                            caratulaEnVivo.importeEstimado -
-                              caratulaEnVivo.amortizacionEstimacion
-                          )
-                        )}
-                      </span>
-                    </div>
-
-                    <div className="flex justify-between">
-                      <span className="text-fg-muted">IVA 16% (Ⓒ):</span>
-                      <span className="font-semibold text-fg">
-                        +{formatMXN(caratulaEnVivo.iva)}
-                      </span>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="block text-[10px] text-fg-muted">
-                        Retención por atraso (Captura MXN, ≥ 0)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={newForm.retencionAtraso}
-                        onKeyDown={blockNegativeKey}
-                        onChange={(e) =>
-                          setNewForm({ ...newForm, retencionAtraso: e.target.value })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-line-strong bg-surface text-right"
-                      />
-                    </div>
-
-                    <div className="flex justify-between">
-                      <span className="text-fg-muted">Retención 0.05% SFP (Ⓒ):</span>
-                      <span className="font-semibold text-danger-fg">
-                        -{formatMXN(caratulaEnVivo.retencionSfp)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="p-3 rounded-lg bg-info-bg border border-brand/30">
-                  <p className="text-[10px] font-semibold uppercase text-fg-muted">
-                    Total neto a pagar (Ⓒ)
-                  </p>
-                  <p className="text-xl font-bold text-accent mt-0.5">
-                    {formatMXN(caratulaEnVivo.montoNeto)}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* Buscador + Botón "Agregar concepto a esta estimación" */}
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-xs font-semibold text-fg">
-                  Conceptos incluidos en esta estimación ({conceptosCalculados.length})
-                </h4>
-                <span className="text-[11px] text-fg-muted">
-                  Importe estimado calculado:{' '}
-                  <strong className="text-accent">
-                    {formatMXN(caratulaEnVivo.importeEstimado)}
-                  </strong>
-                </span>
-              </div>
-
-              <div className="p-3.5 rounded-xl bg-canvas border border-line grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-                <div className="md:col-span-4 space-y-1">
-                  <label className="text-[10px] font-medium text-fg-muted">
-                    Buscar concepto del catálogo
-                  </label>
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-fg-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={conceptSearch}
-                      onChange={(e) => setConceptSearch(e.target.value)}
-                      placeholder="Filtrar por clave o descripción..."
-                      className="w-full pl-8 pr-2.5 py-2 rounded-lg border border-line-strong bg-surface text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="md:col-span-5 space-y-1">
-                  <label className="text-[10px] font-medium text-fg-muted">
-                    Concepto disponible ({conceptosDisponiblesParaAgregar.length})
+            {!editingEst && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                    Tipo de estimación *
                   </label>
                   <select
-                    value={
-                      conceptosDisponiblesParaAgregar.some(
-                        (c) => c.clave === conceptoElegidoClave
-                      )
-                        ? conceptoElegidoClave
-                        : conceptosDisponiblesParaAgregar[0]?.clave ?? ''
-                    }
-                    onChange={(e) => setConceptoElegidoClave(e.target.value)}
-                    disabled={conceptosDisponiblesParaAgregar.length === 0}
-                    className="w-full px-2.5 py-2 rounded-lg border border-line-strong bg-surface text-xs cursor-pointer disabled:opacity-50"
+                    value={editorForm.id_tipo_estimacion}
+                    disabled={savingEditor}
+                    onChange={(e) => {
+                      setEditorForm({ ...editorForm, id_tipo_estimacion: e.target.value });
+                      setEditorFieldErrors((p) => ({ ...p, id_tipo_estimacion: '' }));
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas cursor-pointer"
                   >
-                    {conceptosDisponiblesParaAgregar.length === 0 ? (
-                      <option value="">No hay más conceptos coincidentes</option>
-                    ) : (
-                      conceptosDisponiblesParaAgregar.map((c) => (
-                        <option key={c.clave} value={c.clave}>
-                          {c.clave} · {c.descripcion} ({c.unidad} · {formatMXN(c.precioUnitario)})
-                        </option>
-                      ))
-                    )}
+                    <option value="">Selecciona tipo</option>
+                    {tiposEstimacion.map((t) => (
+                      <option key={t.id_tipo_estimacion} value={String(t.id_tipo_estimacion)}>
+                        {t.nombre}
+                      </option>
+                    ))}
                   </select>
+                  {editorFieldErrors.id_tipo_estimacion && (
+                    <p className="text-[11px] text-danger-fg mt-1">
+                      {editorFieldErrors.id_tipo_estimacion}
+                    </p>
+                  )}
                 </div>
 
-                <div className="md:col-span-3">
-                  <button
-                    type="button"
-                    disabled={conceptosDisponiblesParaAgregar.length === 0}
-                    onClick={handleAgregarConcepto}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Agregar concepto a esta estimación</span>
-                  </button>
+                <div>
+                  <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                    Periodo inicio *
+                  </label>
+                  <input
+                    type="date"
+                    disabled={savingEditor}
+                    value={editorForm.periodo_inicio}
+                    onChange={(e) => {
+                      setEditorForm({ ...editorForm, periodo_inicio: e.target.value });
+                      setEditorFieldErrors((p) => ({ ...p, periodo_inicio: '', periodo_fin: '' }));
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+                  />
+                  {editorFieldErrors.periodo_inicio && (
+                    <p className="text-[11px] text-danger-fg mt-1">
+                      {editorFieldErrors.periodo_inicio}
+                    </p>
+                  )}
                 </div>
-              </div>
 
-              {/* Tabla SOLO con los conceptos agregados */}
-              <div className="border border-line rounded-xl overflow-hidden">
-                {conceptosCalculados.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-fg-muted bg-canvas/40">
-                    Aún no has agregado conceptos. Usa el buscador superior y haz clic en{' '}
-                    <strong className="text-fg">&quot;Agregar concepto a esta estimación&quot;</strong>{' '}
-                    para capturar la columna <strong className="text-accent">&quot;De esta estimación&quot;</strong>.
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse min-w-200 text-xs">
-                      <thead>
-                        <tr className="bg-canvas text-[10px] font-semibold uppercase text-fg-muted border-b border-line">
-                          <th className="py-2.5 px-3">Concepto (✓)</th>
-                          <th className="py-2.5 px-2 text-right">Contratado</th>
-                          <th className="py-2.5 px-2 text-right">Ac. Anterior (✓)</th>
-                          <th className="py-2.5 px-2 text-right text-accent">
-                            De esta estimación *
-                          </th>
-                          <th className="py-2.5 px-2 text-right">Ac. Actual (Ⓒ)</th>
-                          <th className="py-2.5 px-2 text-right">Saldo (Ⓒ)</th>
-                          <th className="py-2.5 px-2 text-right">P.U. (✓)</th>
-                          <th className="py-2.5 px-3 text-right">Importe (Ⓒ)</th>
-                          <th className="py-2.5 px-2 text-right" />
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-line">
-                        {conceptosCalculados.map((c) => {
-                          const maxRestante = Math.max(
-                            0,
-                            c.cantidadContratada - c.acumuladoAnterior
-                          );
-                          const excede = c.saldo < 0;
-                          return (
-                            <tr key={c.clave}>
-                              <td className="py-2.5 px-3">
-                                <span className="font-semibold text-accent mr-1.5">{c.clave}</span>
-                                <span className="text-fg">{c.nombre}</span>
-                                <span className="ml-1 text-[10px] text-fg-muted">
-                                  ({c.unidad})
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-2 text-right text-fg-muted">
-                                {c.cantidadContratada.toLocaleString('es-MX')}
-                              </td>
-                              <td className="py-2.5 px-2 text-right text-fg-muted">
-                                {c.acumuladoAnterior.toLocaleString('es-MX')}
-                              </td>
-                              <td className="py-2.5 px-2 text-right">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step="0.01"
-                                  placeholder="0"
-                                  value={capturaPorClave[c.clave] ?? ''}
-                                  onKeyDown={blockNegativeKey}
-                                  onChange={(e) =>
-                                    setCapturaPorClave((prev) => ({
-                                      ...prev,
-                                      [c.clave]: e.target.value,
-                                    }))
-                                  }
-                                  title={`Saldo disponible: ${maxRestante} ${c.unidad}`}
-                                  className={`w-24 px-2 py-1 rounded-md border text-right bg-canvas ${
-                                    excede
-                                      ? 'border-danger-line text-danger-fg font-semibold'
-                                      : 'border-line-strong text-fg'
-                                  }`}
-                                />
-                              </td>
-                              <td className="py-2.5 px-2 text-right font-medium">
-                                {c.acumuladoActual.toLocaleString('es-MX')}
-                              </td>
-                              <td
-                                className={`py-2.5 px-2 text-right font-medium ${
-                                  excede ? 'text-danger-fg' : 'text-ok-fg'
-                                }`}
-                              >
-                                {c.saldo.toLocaleString('es-MX')}
-                              </td>
-                              <td className="py-2.5 px-2 text-right whitespace-nowrap">
-                                {formatMXN(c.precioUnitario)}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-semibold whitespace-nowrap">
-                                {formatMXN(c.importe)}
-                              </td>
-                              <td className="py-2.5 px-2 text-right">
-                                <button
-                                  type="button"
-                                  aria-label={`Quitar ${c.clave}`}
-                                  onClick={() => handleQuitarConcepto(c.clave)}
-                                  className="p-1 text-fg-muted hover:text-danger-fg cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {errorMsg && (
-              <div className="flex items-center gap-2 p-2.5 rounded-lg bg-danger-bg border border-danger-line text-danger-fg text-xs">
-                <ShieldAlert className="w-4 h-4 shrink-0" />
-                <span>{errorMsg}</span>
+                <div>
+                  <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                    Periodo fin *
+                  </label>
+                  <input
+                    type="date"
+                    disabled={savingEditor}
+                    value={editorForm.periodo_fin}
+                    onChange={(e) => {
+                      setEditorForm({ ...editorForm, periodo_fin: e.target.value });
+                      setEditorFieldErrors((p) => ({ ...p, periodo_fin: '' }));
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+                  />
+                  {editorFieldErrors.periodo_fin && (
+                    <p className="text-[11px] text-danger-fg mt-1">
+                      {editorFieldErrors.periodo_fin}
+                    </p>
+                  )}
+                </div>
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            {/* Amortización editable (RF-SUP-05 retención por atraso derogada; se envía 0 internamente) */}
+            <div className="p-3.5 rounded-xl bg-canvas border border-line">
+              <div className="max-w-md">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-medium text-fg-soft">
+                    Amortización anticipo MXN (default {editorPreview.defaultPct}%)
+                  </label>
+                  {amortizacionManual !== null && (
+                    <button
+                      type="button"
+                      onClick={() => setAmortizacionManual(null)}
+                      className="text-[10px] text-accent hover:underline cursor-pointer"
+                    >
+                      Usar {editorPreview.defaultPct}%
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  disabled={savingEditor}
+                  onKeyDown={blockNegativeKey}
+                  value={
+                    amortizacionManual !== null
+                      ? amortizacionManual
+                      : editorPreview.amortSugerida.toFixed(2)
+                  }
+                  onChange={(e) => setAmortizacionManual(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-surface"
+                />
+              </div>
+            </div>
+
+            {/* Buscador + selector de conceptos */}
+            <div className="space-y-2.5">
+              <div className="relative max-w-md">
+                <Search className="w-4 h-4 text-fg-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={conceptSearch}
+                  onChange={(e) => setConceptSearch(e.target.value)}
+                  placeholder="Buscar concepto por clave, descripción o partida..."
+                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-line-strong bg-canvas"
+                />
+              </div>
+
+              <div className="border border-line rounded-xl overflow-hidden max-h-64 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead className="sticky top-0 bg-canvas border-b border-line text-[10px] uppercase text-fg-muted">
+                    <tr>
+                      <th className="py-2 px-3 w-10" />
+                      <th className="py-2 px-2">Clave / Concepto</th>
+                      <th className="py-2 px-2 text-right">Presup.</th>
+                      <th className="py-2 px-2 text-right">P.U.</th>
+                      <th className="py-2 px-3 text-right text-accent w-36">
+                        De esta estimación *
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {filteredConceptosCatalog.map((c) => {
+                      const checked = selectedConceptIds.includes(c.id_obra_concepto);
+                      const maxVol =
+                        Number(c.cantidad_presupuestada) +
+                        Number(c.cantidad_adicional_autorizada);
+                      return (
+                        <tr
+                          key={c.id_obra_concepto}
+                          className={checked ? 'bg-info-bg/30' : 'hover:bg-subtle/40'}
+                        >
+                          <td className="py-2 px-3 text-center">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleConceptSelection(c.id_obra_concepto)}
+                              className="cursor-pointer"
+                            />
+                          </td>
+                          <td className="py-2 px-2">
+                            <span className="font-mono font-semibold text-accent mr-1.5">
+                              {c.clave_concepto}
+                            </span>
+                            <span className="text-fg">{c.descripcion}</span>
+                          </td>
+                          <td className="py-2 px-2 text-right text-fg-muted whitespace-nowrap">
+                            {maxVol.toLocaleString('es-MX')}
+                          </td>
+                          <td className="py-2 px-2 text-right whitespace-nowrap">
+                            {formatMXN(c.precio_unitario)}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              disabled={!checked || savingEditor}
+                              onKeyDown={blockNegativeKey}
+                              value={cantidadesDraft[c.id_obra_concepto] ?? ''}
+                              onChange={(e) =>
+                                setCantidadesDraft((prev) => ({
+                                  ...prev,
+                                  [c.id_obra_concepto]: e.target.value,
+                                }))
+                              }
+                              placeholder="0.00"
+                              className="w-28 px-2 py-1 rounded border border-line-strong bg-surface text-right disabled:opacity-40"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {editorFieldErrors.conceptos && (
+                <p className="text-[11px] text-danger-fg">{editorFieldErrors.conceptos}</p>
+              )}
+            </div>
+
+            {/* Vista previa de totales */}
+            <div className="p-3.5 rounded-xl bg-canvas border border-line grid grid-cols-2 sm:grid-cols-5 gap-3 text-[11px]">
+              <div>
+                <span className="text-fg-muted block">Importe Bruto</span>
+                <strong className="text-fg">{formatMXN(editorPreview.importeBruto)}</strong>
+              </div>
+              <div>
+                <span className="text-fg-muted block">Amortización</span>
+                <strong className="text-warn-fg">
+                  -{formatMXN(editorPreview.amortActiva)}
+                </strong>
+              </div>
+              <div>
+                <span className="text-fg-muted block">IVA 16%</span>
+                <strong className="text-fg">+{formatMXN(editorPreview.iva)}</strong>
+              </div>
+              <div>
+                <span className="text-fg-muted block">Retención 0.5% SFP</span>
+                <strong className="text-danger-fg">-{formatMXN(editorPreview.retSfp)}</strong>
+              </div>
+              <div>
+                <span className="text-fg-muted block">Total Neto Estimado</span>
+                <strong className="text-ok-fg text-xs">
+                  {formatMXN(editorPreview.montoNeto)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-line">
               <button
                 type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="px-3.5 py-2 text-xs rounded-lg border border-line-strong cursor-pointer"
+                disabled={savingEditor}
+                onClick={() => setShowEditorModal(false)}
+                className="px-3.5 py-2 rounded-lg border border-line-strong cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-xs rounded-lg bg-brand hover:bg-brand-hover text-white font-semibold cursor-pointer"
+                disabled={savingEditor}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-60 text-white font-semibold cursor-pointer"
               >
-                Enviar estimación a revisión
+                {savingEditor && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {editingEst ? 'Guardar correcciones' : 'Guardar borrador'}
+                </span>
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* MODAL 2: VER CARÁTULA Y DETALLE + BOTÓN EXPORTAR EXCEL (.xlsx) */}
-      {detailTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setDetailTarget(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-surface border border-line rounded-xl max-w-4xl w-full p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto text-xs"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold text-fg">
-                    Carátula · {formatEstimacionNombre(detailTarget.tipo, detailTarget.numero)}
-                  </h3>
-                  <StatusBadge status={detailTarget.estado as BadgeVariant} />
-                </div>
-                <p className="text-[11px] text-fg-muted mt-0.5">
-                  Contrato {detailTarget.noContrato} · {detailTarget.razonSocial} (RFC:{' '}
-                  {detailTarget.rfc})
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={exportingExcel}
-                  onClick={() => void handleExportCaratulaExcel(detailTarget)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-ok-solid hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>{exportingExcel ? 'Exportando...' : 'Exportar Excel (.xlsx)'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDetailTarget(null)}
-                  className="p-1 text-fg-muted hover:text-fg cursor-pointer"
-                  aria-label="Cerrar carátula"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[11px]">
-              <div className="p-3.5 rounded-xl bg-canvas border border-line space-y-1.5">
-                <p className="font-semibold text-accent uppercase text-[10px]">Generales</p>
-                <p>
-                  <span className="text-fg-muted">Fianza anticipo:</span>{' '}
-                  <strong className="font-mono">{detailTarget.noFianzaAnticipo}</strong>
-                </p>
-                <p>
-                  <span className="text-fg-muted">Fecha estimación:</span>{' '}
-                  <strong>{detailTarget.fechaEstimacion}</strong>
-                </p>
-                <p>
-                  <span className="text-fg-muted">Tipo / Folio:</span>{' '}
-                  <strong>{formatEstimacionNombre(detailTarget.tipo, detailTarget.numero)}</strong>
-                </p>
-                <p>
-                  <span className="text-fg-muted">Monto contrato:</span>{' '}
-                  <strong>{formatMXN(detailTarget.montoContrato)}</strong>
-                </p>
-                <p>
-                  <span className="text-fg-muted">Monto anticipo:</span>{' '}
-                  <strong>{formatMXN(detailTarget.montoAnticipo)}</strong>
-                </p>
-              </div>
-
-              <div className="p-3.5 rounded-xl bg-canvas border border-line space-y-1.5">
-                <p className="font-semibold text-accent uppercase text-[10px]">
-                  Avance y Amortización
-                </p>
-                <p>
-                  <span className="text-fg-muted">Importe estimado:</span>{' '}
-                  <strong>{formatMXN(detailTarget.importeEstimado)}</strong>
-                </p>
-                <p>
-                  <span className="text-fg-muted">Acumulado anterior:</span>{' '}
-                  {formatMXN(detailTarget.acumuladoAnterior)}
-                </p>
-                <p>
-                  <span className="text-fg-muted">Acumulado actual:</span>{' '}
-                  <strong>{formatMXN(detailTarget.acumuladoActual)}</strong>
-                </p>
-                <p>
-                  <span className="text-fg-muted">Saldo por estimar:</span>{' '}
-                  <strong className="text-ok-fg">
-                    {formatMXN(detailTarget.saldoPorEstimar)}
-                  </strong>
-                </p>
-                <p>
-                  <span className="text-fg-muted">Amort. actual / Saldo:</span>{' '}
-                  {formatMXN(detailTarget.amortizacionEstimacion)} /{' '}
-                  {formatMXN(detailTarget.saldoPorAmortizar)}
-                </p>
-              </div>
-
-              <div className="p-3.5 rounded-xl bg-canvas border border-line space-y-1.5">
-                <p className="font-semibold text-accent uppercase text-[10px]">
-                  Impuestos y Total
-                </p>
-                <p>
-                  <span className="text-fg-muted">IVA (16%):</span> +{formatMXN(detailTarget.iva)}
-                </p>
-                <p>
-                  <span className="text-fg-muted">Retención atraso:</span> -
-                  {formatMXN(detailTarget.retencionAtraso)}
-                </p>
-                <p>
-                  <span className="text-fg-muted">Retención 0.05% SFP:</span> -
-                  {formatMXN(detailTarget.retencionSfp)}
-                </p>
-                <div className="pt-2 mt-2 border-t border-line">
-                  <span className="text-fg-muted block text-[10px] uppercase">Total neto</span>
-                  <span className="text-base font-bold text-accent">
-                    {formatMXN(detailTarget.montoNeto)}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="border border-line rounded-xl overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-170 text-xs">
-                  <thead>
-                    <tr className="bg-canvas text-[10px] uppercase text-fg-muted border-b border-line">
-                      <th className="py-2 px-3">Concepto</th>
-                      <th className="py-2 px-2 text-right">Ac. Ant.</th>
-                      <th className="py-2 px-2 text-right">De esta est.</th>
-                      <th className="py-2 px-2 text-right">Ac. Actual</th>
-                      <th className="py-2 px-2 text-right">Saldo</th>
-                      <th className="py-2 px-2 text-right">P.U.</th>
-                      <th className="py-2 px-3 text-right">Importe</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line">
-                    {detailTarget.conceptos.map((c) => (
-                      <tr key={c.clave}>
-                        <td className="py-2.5 px-3">
-                          <span className="font-semibold text-accent mr-1.5">{c.clave}</span>
-                          <span>{c.nombre}</span>
-                        </td>
-                        <td className="py-2.5 px-2 text-right text-fg-muted">
-                          {c.acumuladoAnterior.toLocaleString('es-MX')}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-semibold text-accent">
-                          {c.estimado.toLocaleString('es-MX')}
-                        </td>
-                        <td className="py-2.5 px-2 text-right">
-                          {c.acumuladoActual.toLocaleString('es-MX')}
-                        </td>
-                        <td className="py-2.5 px-2 text-right">
-                          {c.saldo.toLocaleString('es-MX')}
-                        </td>
-                        <td className="py-2.5 px-2 text-right">{formatMXN(c.precioUnitario)}</td>
-                        <td className="py-2.5 px-3 text-right font-semibold">
-                          {formatMXN(c.importe)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL 3: CARGAR CFDI (PDF + XML) */}
+      {/* MODAL 2: SUBIDA FÍSICA DE CFDI (.pdf + .xml) (RF-SUPT-05) */}
       {cfdiTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => setCfdiTarget(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => !uploadingCfdi && setCfdiTarget(null)}
         >
           <form
-            onSubmit={handleSubmitCfdi}
+            onSubmit={(e) => void handleUploadCfdi(e)}
             onClick={(e) => e.stopPropagation()}
-            className="bg-surface border border-line rounded-xl max-w-lg w-full p-5 space-y-3.5 shadow-xl"
+            className="bg-surface border border-line rounded-xl max-w-lg w-full p-5 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto text-xs"
           >
-            <h3 className="text-sm font-semibold text-fg">
-              Facturación · {formatEstimacionNombre(cfdiTarget.tipo, cfdiTarget.numero)} (RF-SUPT-06)
-            </h3>
-            <p className="text-[11px] text-fg-muted">
-              Adjunta el par fiscal obligatorio (PDF + XML) y captura el UUID irrepetible del SAT.
-              Total neto exacto autorizado: <strong>{formatMXN(cfdiTarget.montoNeto)}</strong>.
-            </p>
+            <div className="flex items-start justify-between gap-2 border-b border-line pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-fg">
+                  Subir Factura CFDI · Estimación #{cfdiTarget.numero_estimacion}
+                </h3>
+                <p className="text-[11px] text-fg-muted mt-0.5">
+                  Carga física de PDF + XML a POST /estimaciones/facturacion/upload (RF-SUPT-05).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={uploadingCfdi}
+                onClick={() => setCfdiTarget(null)}
+                className="p-1 text-fg-muted hover:text-fg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-            <input
-              type="text"
-              placeholder="Folio fiscal UUID del SAT"
-              value={cfdiUuid}
-              onChange={(e) => setCfdiUuid(e.target.value)}
-              className="w-full px-3 py-2 text-xs rounded-lg border border-line-strong bg-canvas font-mono"
-            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                  Folio Fiscal UUID *
+                </label>
+                <input
+                  type="text"
+                  disabled={uploadingCfdi}
+                  value={cfdiUuid}
+                  onChange={(e) => {
+                    setCfdiUuid(e.target.value);
+                    setCfdiFieldErrors((p) => ({ ...p, cfdiUuid: '' }));
+                  }}
+                  placeholder="Ej. 550E8400-E29B-41D4-A716-446655440000"
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas font-mono"
+                />
+                {cfdiFieldErrors.cfdiUuid && (
+                  <p className="text-[11px] text-danger-fg mt-1">{cfdiFieldErrors.cfdiUuid}</p>
+                )}
+              </div>
 
-            <input
-              type="number"
-              min={0}
-              step="0.01"
-              placeholder="Monto total de factura (MXN)"
-              value={cfdiMonto}
-              onKeyDown={blockNegativeKey}
-              onChange={(e) => setCfdiMonto(e.target.value)}
-              className="w-full px-3 py-2 text-xs rounded-lg border border-line-strong bg-canvas"
-            />
+              <div>
+                <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                  Monto factura MXN *
+                </label>
+                <input
+                  type="number"
+                  min={0.01}
+                  step="0.01"
+                  disabled={uploadingCfdi}
+                  onKeyDown={blockNegativeKey}
+                  value={cfdiMonto}
+                  onChange={(e) => {
+                    setCfdiMonto(e.target.value);
+                    setCfdiFieldErrors((p) => ({ ...p, cfdiMonto: '' }));
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+                />
+                {cfdiFieldErrors.cfdiMonto && (
+                  <p className="text-[11px] text-danger-fg mt-1">{cfdiFieldErrors.cfdiMonto}</p>
+                )}
+              </div>
+            </div>
 
-            <FileDropzone
-              files={cfdiFiles}
-              onChange={setCfdiFiles}
-              maxFiles={2}
-              minFiles={2}
-              accept=".pdf,.xml"
-              helperText="Obligatorio cargar 1 archivo .PDF y 1 archivo .XML (máx. 10 MB cada uno)"
-            />
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                  Representación impresa PDF (.pdf) *
+                </label>
+                <FileDropzone
+                  files={cfdiPdfFiles}
+                  onChange={(f) => {
+                    setCfdiPdfFiles(f);
+                    setCfdiFieldErrors((p) => ({ ...p, cfdiPdf: '' }));
+                  }}
+                  maxFiles={1}
+                  accept=".pdf"
+                  helperText="Adjunta el archivo PDF de la factura CFDI"
+                />
+                {cfdiFieldErrors.cfdiPdf && (
+                  <p className="text-[11px] text-danger-fg mt-1">{cfdiFieldErrors.cfdiPdf}</p>
+                )}
+              </div>
 
-            {errorMsg && (
+              <div>
+                <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                  Comprobante fiscal XML (.xml) *
+                </label>
+                <FileDropzone
+                  files={cfdiXmlFiles}
+                  onChange={(f) => {
+                    setCfdiXmlFiles(f);
+                    setCfdiFieldErrors((p) => ({ ...p, cfdiXml: '' }));
+                  }}
+                  maxFiles={1}
+                  accept=".xml"
+                  helperText="Adjunta el archivo XML timbrado ante el SAT"
+                />
+                {cfdiFieldErrors.cfdiXml && (
+                  <p className="text-[11px] text-danger-fg mt-1">{cfdiFieldErrors.cfdiXml}</p>
+                )}
+              </div>
+            </div>
+
+            {cfdiError && (
               <div
                 role="alert"
-                className="flex items-center gap-2 p-2.5 rounded-lg bg-danger-bg border border-danger-line text-danger-fg text-xs"
+                className="flex items-start gap-2 p-2.5 rounded-lg bg-danger-bg border border-danger-line text-danger-fg"
               >
-                <ShieldAlert className="w-4 h-4 shrink-0" />
-                <span>{errorMsg}</span>
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{cfdiError}</span>
               </div>
             )}
 
             <div className="flex justify-end gap-2 pt-2 border-t border-line">
               <button
                 type="button"
+                disabled={uploadingCfdi}
                 onClick={() => setCfdiTarget(null)}
-                className="px-3 py-1.5 text-xs rounded-lg border border-line-strong cursor-pointer"
+                className="px-3.5 py-2 rounded-lg border border-line-strong cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
-                className="px-3.5 py-1.5 text-xs rounded-lg bg-ok-solid text-white font-semibold cursor-pointer"
+                disabled={uploadingCfdi}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-60 text-white font-semibold cursor-pointer"
               >
-                Validar y registrar CFDI
+                {uploadingCfdi && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{uploadingCfdi ? 'Subiendo CFDI...' : 'Registrar CFDI'}</span>
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Modal de firma electrónica para dictámenes y autorizaciones */}
-      <ConfirmActionModal
-        open={signAction !== null}
+      {/* MODAL 3: REGISTRO MANUAL DE PAGO (RF-RES-06) */}
+      {pagoTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => !savingPago && setPagoTarget(null)}
+        >
+          <form
+            onSubmit={(e) => void handleRegistrarPago(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-surface border border-line rounded-xl max-w-md w-full p-5 space-y-4 shadow-2xl text-xs"
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-line pb-3">
+              <div className="flex items-center gap-2">
+                <Banknote className="w-4 h-4 text-ok-fg" />
+                <div>
+                  <h3 className="text-sm font-semibold text-fg">
+                    Registrar Pago Manual · Estimación #{pagoTarget.numero_estimacion}
+                  </h3>
+                  <p className="text-[11px] text-fg-muted">
+                    POST /estimaciones/pagos · Cambia el estatus a LIQUIDADA (RF-RES-06).
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={savingPago}
+                onClick={() => setPagoTarget(null)}
+                className="p-1 text-fg-muted hover:text-fg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                  Fecha de pago *
+                </label>
+                <input
+                  type="date"
+                  disabled={savingPago}
+                  value={pagoFecha}
+                  onChange={(e) => {
+                    setPagoFecha(e.target.value);
+                    setPagoFieldErrors((p) => ({ ...p, pagoFecha: '' }));
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+                />
+                {pagoFieldErrors.pagoFecha && (
+                  <p className="text-[11px] text-danger-fg mt-1">{pagoFieldErrors.pagoFecha}</p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                  Monto pagado MXN *
+                </label>
+                <input
+                  type="number"
+                  min={0.01}
+                  step="0.01"
+                  disabled={savingPago}
+                  onKeyDown={blockNegativeKey}
+                  value={pagoMonto}
+                  onChange={(e) => {
+                    setPagoMonto(e.target.value);
+                    setPagoFieldErrors((p) => ({ ...p, pagoMonto: '' }));
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+                />
+                {pagoFieldErrors.pagoMonto && (
+                  <p className="text-[11px] text-danger-fg mt-1">{pagoFieldErrors.pagoMonto}</p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                  Referencia bancaria / Folio de transferencia *
+                </label>
+                <input
+                  type="text"
+                  disabled={savingPago}
+                  value={pagoReferencia}
+                  onChange={(e) => {
+                    setPagoReferencia(e.target.value);
+                    setPagoFieldErrors((p) => ({ ...p, pagoReferencia: '' }));
+                  }}
+                  placeholder="Ej. SPEI-20251130-004821"
+                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas font-mono"
+                />
+                {pagoFieldErrors.pagoReferencia && (
+                  <p className="text-[11px] text-danger-fg mt-1">
+                    {pagoFieldErrors.pagoReferencia}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {pagoError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 p-2.5 rounded-lg bg-danger-bg border border-danger-line text-danger-fg"
+              >
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{pagoError}</span>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-line">
+              <button
+                type="button"
+                disabled={savingPago}
+                onClick={() => setPagoTarget(null)}
+                className="px-3.5 py-2 rounded-lg border border-line-strong cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={savingPago}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-ok-solid hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold cursor-pointer"
+              >
+                {savingPago && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{savingPago ? 'Registrando pago...' : 'Confirmar liquidación'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL 4: VER CARÁTULA, CONCEPTOS Y REVISIONES */}
+      <EstimacionDetalleModal
+        idEstimacion={detailTargetId}
+        onClose={() => setDetailTargetId(null)}
+      />
+
+      {/* MODAL 5: FIRMA ELECTRÓNICA SAT (DICTAMEN SUPERVISOR / AUTORIZACIÓN RESIDENTE) */}
+      <SatFirmaModal
+        open={firmaIntent !== null}
         title={
-          signAction?.type === 'APROBAR_SUP'
-            ? `Aprobar ${formatEstimacionNombre(signAction.item.tipo, signAction.item.numero)}`
-            : signAction?.type === 'RECHAZAR_SUP'
-            ? `Rechazar ${formatEstimacionNombre(signAction.item.tipo, signAction.item.numero)}`
-            : `Autorizar pago · ${
-                signAction
-                  ? formatEstimacionNombre(signAction.item.tipo, signAction.item.numero)
-                  : ''
-              }`
+          firmaIntent?.kind === 'DICTAMINAR'
+            ? firmaIntent.decision === 'APROBADA'
+              ? `Aprobar Estimación #${firmaIntent.est.numero_estimacion} (Supervisión)`
+              : `Rechazar Estimación #${firmaIntent.est.numero_estimacion} (Supervisión)`
+            : firmaIntent?.kind === 'AUTORIZAR_PAGO'
+            ? `Autorizar Pago · Estimación #${firmaIntent.est.numero_estimacion} (Residente)`
+            : ''
         }
         description={
-          signAction?.type === 'RECHAZAR_SUP'
-            ? 'El rechazo quedará registrado de forma inmutable y habilitará al Superintendente para cargar una versión corregida.'
-            : `Total neto a pagar: ${formatMXN(
-                signAction?.item.montoNeto ?? 0
-              )}. Se autorizará con tu correo y contraseña mediante el servicio de firma SAT (RNF-SEG-04).`
+          firmaIntent?.kind === 'DICTAMINAR'
+            ? firmaIntent.decision === 'APROBADA'
+              ? 'Al sellar este dictamen de aprobación, la estimación pasará a APROBADA para autorización final del Residente.'
+              : 'Al rechazar esta estimación, se devolverá al Superintendente mostrando visible el motivo de rechazo para subsanación.'
+            : 'Al autorizar el pago con tu firma SAT, la estimación cambiará a AUTORIZADA_PAGO (no se marcará como liquidada hasta registrar CFDI y pago manual).'
+        }
+        summaryItems={
+          firmaIntent
+            ? [
+                {
+                  label: 'Estimación',
+                  value: `#${firmaIntent.est.numero_estimacion} (ID #${firmaIntent.est.id_estimacion})`,
+                },
+                {
+                  label: 'Periodo',
+                  value: `${firmaIntent.est.periodo_inicio} al ${firmaIntent.est.periodo_fin}`,
+                },
+                {
+                  label: 'Monto Bruto',
+                  value: formatMXN(firmaIntent.est.monto_bruto),
+                },
+                {
+                  label: 'Monto Neto',
+                  value: formatMXN(firmaIntent.est.monto_neto),
+                },
+              ]
+            : []
+        }
+        warningMessages={
+          firmaIntent?.kind === 'DICTAMINAR'
+            ? firmaIntent.est.advertencias_calidad
+            : []
+        }
+        tone={
+          firmaIntent?.kind === 'DICTAMINAR' && firmaIntent.decision === 'RECHAZADA'
+            ? 'danger'
+            : 'brand'
         }
         confirmLabel={
-          signAction?.type === 'RECHAZAR_SUP'
-            ? 'Firmar rechazo'
-            : signAction?.type === 'APROBAR_SUP'
-            ? 'Firmar aprobación'
-            : 'Firmar autorización'
+          firmaIntent?.kind === 'DICTAMINAR'
+            ? firmaIntent.decision === 'APROBADA'
+              ? 'Firmar aprobación'
+              : 'Firmar rechazo'
+            : 'Autorizar pago (SAT)'
         }
-        tone={signAction?.type === 'RECHAZAR_SUP' ? 'danger' : 'brand'}
-        requireSignature
-        requireReason={signAction?.type === 'RECHAZAR_SUP'}
-        reasonLabel="Motivo técnico detallado del rechazo (obligatorio)"
-        onCancel={() => setSignAction(null)}
-        onConfirm={handleConfirmDecision}
+        requireReason={
+          firmaIntent?.kind === 'DICTAMINAR' && firmaIntent.decision === 'RECHAZADA'
+        }
+        reasonLabel="Motivo y observaciones técnicas de rechazo"
+        onCancel={() => setFirmaIntent(null)}
+        onSign={handleConfirmSatFirma}
       />
     </div>
   );

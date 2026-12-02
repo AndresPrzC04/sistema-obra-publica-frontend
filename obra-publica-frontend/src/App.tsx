@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ObraProvider, useObra } from './context/ObraContext';
+import { ToastProvider } from './components/common/ToastProvider';
 import { AppLayout } from './components/layout/AppLayout';
 import { LoginPage } from './pages/LoginPage';
 import { AdminPage } from './pages/AdminPage';
@@ -14,9 +15,17 @@ import { DocumentosCierrePage } from './pages/DocumentosCierrePage';
 import { ReportesPage } from './pages/ReportesPage';
 
 const MainRouter: React.FC = () => {
-  const { user } = useAuth();
+  const { user, isInitializing } = useAuth();
   const { selectedObra, selectObraById } = useObra();
   const [section, setSection] = useState<string>('inicio');
+
+  if (isInitializing) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-canvas p-4 text-xs text-fg-muted">
+        Verificando sesión...
+      </div>
+    );
+  }
 
   if (!user) {
     return (
@@ -28,19 +37,29 @@ const MainRouter: React.FC = () => {
     );
   }
 
+  const isAdminAllowedSection =
+    section.startsWith('admin-') || section === 'mis-obras' || section === 'cierre';
+
+  const effectiveSection =
+    user.rol === 'ADMINISTRADOR' && !isAdminAllowedSection
+      ? 'admin-usuarios'
+      : user.rol !== 'ADMINISTRADOR' && section.startsWith('admin-')
+      ? 'inicio'
+      : section;
+
   const renderPage = () => {
-    if (user.rol === 'ADMINISTRADOR' || section.startsWith('admin-')) {
-      return <AdminPage activeSubSection={section} />;
+    if (effectiveSection.startsWith('admin-')) {
+      return <AdminPage activeSubSection={effectiveSection} />;
     }
 
-    switch (section) {
+    switch (effectiveSection) {
       case 'mis-obras':
         return (
           <MisObrasPage
             selectedObraId={selectedObra.id}
             onSelectObra={(obra) => {
               selectObraById(obra.id);
-              setSection('inicio');
+              setSection(user.rol === 'ADMINISTRADOR' ? 'cierre' : 'inicio');
             }}
           />
         );
@@ -63,7 +82,7 @@ const MainRouter: React.FC = () => {
   };
 
   return (
-    <AppLayout activeSection={section} onNavigate={setSection}>
+    <AppLayout activeSection={effectiveSection} onNavigate={setSection}>
       {renderPage()}
     </AppLayout>
   );
@@ -71,10 +90,12 @@ const MainRouter: React.FC = () => {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <ObraProvider>
-        <MainRouter />
-      </ObraProvider>
-    </AuthProvider>
+    <ToastProvider>
+      <AuthProvider>
+        <ObraProvider>
+          <MainRouter />
+        </ObraProvider>
+      </AuthProvider>
+    </ToastProvider>
   );
 }

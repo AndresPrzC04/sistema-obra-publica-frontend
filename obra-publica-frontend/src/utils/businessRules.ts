@@ -5,7 +5,7 @@ export const BUSINESS_CONSTANTS = {
   MAX_FILE_SIZE_BYTES: 10 * 1024 * 1024, // 10 MB por archivo (RNF-REN-01)
   MAX_TOTAL_BATCH_SIZE_BYTES: 60 * 1024 * 1024, // 60 MB en carga multiple (RNF-REN-01)
   MAX_BATCH_FILES: 6, // Hasta 6 documentos/evidencias simultáneas (RNF-REN-01 / RN-SUPT-05.2)
-  ALLOWED_EXTENSIONS: ['.pdf', '.jpg', '.jpeg', '.png', '.xml'],
+  ALLOWED_EXTENSIONS: ['.pdf', '.jpg', '.jpeg', '.png', '.xml', '.xlsx'],
   BLOCKED_EXTENSIONS: ['.exe', '.js', '.bat', '.sh', '.cmd', '.ps1', '.php', '.py', '.dll', '.msi'],
   MIN_FOTOS_TERMINACION: 6, // RN-SUPT-05.2
   MIN_PASSWORD_LENGTH: 8, // RNF-SEG-01
@@ -79,7 +79,7 @@ export function validarArchivo(file: File): { valido: boolean; error?: string } 
   if (!BUSINESS_CONSTANTS.ALLOWED_EXTENSIONS.some((ext) => fileName.endsWith(ext))) {
     return {
       valido: false,
-      error: 'Formato no válido. Solo se admiten PDF, JPG, PNG o XML.',
+      error: 'Formato no válido. Solo se admiten PDF, JPG, PNG, XML o XLSX.',
     };
   }
 
@@ -221,7 +221,7 @@ export function puedeOperarEnObra(
   if (rol === 'DIRECTIVO') {
     return {
       valido: false,
-      error: 'El rol Directivo opera en modo de consulta (solo lectura) (RN-DIR-03.1.',
+      error: 'El rol Directivo opera en modo de consulta (solo lectura) (RN-DIR-03.1).',
     };
   }
 

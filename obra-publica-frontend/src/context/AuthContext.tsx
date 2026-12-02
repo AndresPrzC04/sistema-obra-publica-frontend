@@ -1,52 +1,93 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { UserRole, UserSession } from '../types/obra.types';
 import { BUSINESS_CONSTANTS } from '../utils/businessRules';
+import {
+  apiGet,
+  apiPost,
+  clearAccessToken,
+  getAccessToken,
+  onSessionExpired,
+  setAccessToken,
+} from '../services/api';
 
-const MOCK_USERS_BY_ROLE: Record<UserRole, UserSession> = {
-  ADMINISTRADOR: {
-    id: 1,
-    nombre: 'Ana Solís',
-    correo: 'ana.solis@obra.gob.mx',
-    rol: 'ADMINISTRADOR',
-    area: 'Administración',
-    obrasAsignadas: [],
-  },
-  RESIDENTE: {
-    id: 4,
-    nombre: 'Ing. Marco Torres',
-    correo: 'marco.torres@obra.gob.mx',
-    rol: 'RESIDENTE',
-    area: 'Residencia',
-    rfc: 'TOMA840512HK4',
-    obrasAsignadas: ['OP-2024-001'],
-  },
-  SUPERVISOR: {
-    id: 3,
-    nombre: 'Ing. Lucía Ramírez',
-    correo: 'lucia.ramirez@obra.gob.mx',
-    rol: 'SUPERVISOR',
-    area: 'Supervisión',
-    rfc: 'RALU880923MN7',
-    obrasAsignadas: ['OP-2024-001'],
-  },
-  SUPERINTENDENTE: {
-    id: 2,
-    nombre: 'Ing. Javier Mendoza',
-    correo: 'javier.mendoza@obra.gob.mx',
-    rol: 'SUPERINTENDENTE',
-    area: 'Constructora del Norte, S.A. de C.V.',
-    rfc: 'MEJA811104PQ2',
-    obrasAsignadas: ['OP-2024-001'],
-  },
-  DIRECTIVO: {
-    id: 6,
-    nombre: 'Ing. Carlos López',
-    correo: 'carlos.lopez@obra.gob.mx',
-    rol: 'DIRECTIVO',
-    area: 'Dirección de Obras',
-    obrasAsignadas: [],
-  },
+interface BackendRolPublic {
+  id_rol_usuario: number;
+  nombre: string;
+  descripcion?: string | null;
+  activo: boolean;
+}
+
+interface BackendUsuarioPublic {
+  id_usuario: number;
+  id_rol_usuario: number;
+  nombre_completo: string;
+  correo: string;
+  rfc?: string | null;
+  activo: boolean;
+  rol?: BackendRolPublic | string | null;
+}
+
+interface BackendTokenResponse {
+  access_token: string;
+  token_type: string;
+  expira_en_minutos?: number;
+  id_usuario: number;
+  nombre_completo: string;
+  correo: string;
+  rol: string;
+}
+
+const VALID_ROLES: readonly UserRole[] = [
+  'ADMINISTRADOR',
+  'DIRECTIVO',
+  'RESIDENTE',
+  'SUPERVISOR',
+  'SUPERINTENDENTE',
+];
+
+const ROLE_AREA_FALLBACK: Record<UserRole, string> = {
+  ADMINISTRADOR: 'Administración',
+  DIRECTIVO: 'Dirección de Obras',
+  RESIDENTE: 'Residencia',
+  SUPERVISOR: 'Supervisión',
+  SUPERINTENDENTE: 'Superintendencia',
 };
+
+const INACTIVITY_EXPIRED_MESSAGE =
+  'Tu sesión se cerró automáticamente tras 20 minutos de inactividad por seguridad (RNF-SEG-05).';
+
+function normalizeUserRole(rawRole?: string | null): UserRole {
+  const upper = (rawRole ?? '').trim().toUpperCase();
+  if ((VALID_ROLES as readonly string[]).includes(upper)) {
+    return upper as UserRole;
+  }
+  throw new Error(`Rol de usuario no reconocido por la plataforma: "${rawRole ?? 'SIN_ROL'}".`);
+}
+
+function buildUserSession(
+  perfil: BackendUsuarioPublic,
+  fallbackRole?: string
+): UserSession {
+  const rawRole =
+    typeof perfil.rol === 'string'
+      ? perfil.rol
+      : perfil.rol?.nombre ?? fallbackRole;
+  const rol = normalizeUserRole(rawRole);
+  const area =
+    typeof perfil.rol === 'object' && perfil.rol?.descripcion
+      ? perfil.rol.descripcion
+      : ROLE_AREA_FALLBACK[rol];
+
+  return {
+    id: perfil.id_usuario,
+    nombre: perfil.nombre_completo,
+    correo: perfil.correo,
+    rol,
+    area,
+    rfc: perfil.rfc?.trim() || undefined,
+    obrasAsignadas: [],
+  };
+}
 
 /** Apariencia y contraste son ejes independientes: 2 x 2 = 4 modos. */
 export type Appearance = 'claro' | 'oscuro';
@@ -86,20 +127,24 @@ const ACTIVITY_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'scroll', 'tou
 
 interface AuthContextType {
   user: UserSession | null;
+  isInitializing: boolean;
   sessionExpired: boolean;
+  sessionExpiredMessage: string | null;
   appearance: Appearance;
   setAppearance: (appearance: Appearance) => void;
   highContrast: boolean;
   setHighContrast: (enabled: boolean) => void;
-  loginAsRole: (role: UserRole) => void;
-  logout: (expired?: boolean) => void;
+  login: (correo: string, password: string) => Promise<UserRole>;
+  logout: (expired?: boolean, message?: string) => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<UserSession | null>(MOCK_USERS_BY_ROLE.RESIDENTE);
+  const [user, setUser] = useState<UserSession | null>(null);
+  const [isInitializing, setIsInitializing] = useState<boolean>(() => Boolean(getAccessToken()));
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [sessionExpiredMessage, setSessionExpiredMessage] = useState<string | null>(null);
   const [prefs, setPrefs] = useState<A11yPrefs>(readInitialPrefs);
   const { appearance, highContrast } = prefs;
 
@@ -118,13 +163,72 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const setAppearance = (next: Appearance) => setPrefs((p) => ({ ...p, appearance: next }));
   const setHighContrast = (next: boolean) => setPrefs((p) => ({ ...p, highContrast: next }));
 
+  const logout = useCallback((expired = false, message?: string) => {
+    clearAccessToken();
+    setSessionExpired(expired);
+    setSessionExpiredMessage(expired ? (message ?? INACTIVITY_EXPIRED_MESSAGE) : null);
+    setUser(null);
+  }, []);
+
+  // Reconstruye la sesión al recargar si existe un JWT vigente.
+  useEffect(() => {
+    const token = getAccessToken();
+    if (!token) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const hydrateProfile = async () => {
+      try {
+        const perfil = await apiGet<BackendUsuarioPublic>('/usuarios-accesos/mi-perfil', {
+          skipAuthRedirect: true,
+        });
+        if (!cancelled) {
+          setUser(buildUserSession(perfil));
+          setSessionExpired(false);
+          setSessionExpiredMessage(null);
+        }
+      } catch {
+        clearAccessToken();
+        if (!cancelled) {
+          setUser(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsInitializing(false);
+        }
+      }
+    };
+
+    void hydrateProfile();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Escucha intercepciones HTTP 401 del cliente API y redirige a LoginPage.
+  useEffect(() => {
+    return onSessionExpired((message) => {
+      logout(true, message);
+    });
+  }, [logout]);
+
+  // Cierre automático por inactividad (RNF-SEG-05).
   useEffect(() => {
     if (!user) return;
-    let timer = setTimeout(() => logout(true), BUSINESS_CONSTANTS.SESSION_TIMEOUT_MS);
+    let timer = setTimeout(
+      () => logout(true, INACTIVITY_EXPIRED_MESSAGE),
+      BUSINESS_CONSTANTS.SESSION_TIMEOUT_MS
+    );
 
     const resetTimer = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => logout(true), BUSINESS_CONSTANTS.SESSION_TIMEOUT_MS);
+      timer = setTimeout(
+        () => logout(true, INACTIVITY_EXPIRED_MESSAGE),
+        BUSINESS_CONSTANTS.SESSION_TIMEOUT_MS
+      );
     };
 
     ACTIVITY_EVENTS.forEach((evt) => window.addEventListener(evt, resetTimer, { passive: true }));
@@ -133,28 +237,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       clearTimeout(timer);
       ACTIVITY_EVENTS.forEach((evt) => window.removeEventListener(evt, resetTimer));
     };
-  }, [user]);
+  }, [user, logout]);
 
-  const loginAsRole = (role: UserRole) => {
-    setSessionExpired(false);
-    setUser(MOCK_USERS_BY_ROLE[role]);
-  };
+  const login = useCallback(async (correo: string, password: string): Promise<UserRole> => {
+    const credentials = new URLSearchParams({
+      username: correo.trim().toLowerCase(),
+      password,
+    });
 
-  const logout = (expired = false) => {
-    setSessionExpired(expired);
-    setUser(null);
-  };
+    const tokenResp = await apiPost<BackendTokenResponse>(
+      '/usuarios-accesos/login',
+      credentials,
+      {
+        skipAuthRedirect: true,
+        skipAuthHeader: true,
+      }
+    );
+
+    setAccessToken(tokenResp.access_token);
+
+    try {
+      const perfil = await apiGet<BackendUsuarioPublic>('/usuarios-accesos/mi-perfil', {
+        skipAuthRedirect: true,
+      });
+      const session = buildUserSession(perfil, tokenResp.rol);
+      setSessionExpired(false);
+      setSessionExpiredMessage(null);
+      setUser(session);
+      return session.rol;
+    } catch (err) {
+      clearAccessToken();
+      setUser(null);
+      throw err;
+    }
+  }, []);
 
   return (
     <AuthContext.Provider
       value={{
         user,
+        isInitializing,
         sessionExpired,
+        sessionExpiredMessage,
         appearance,
         setAppearance,
         highContrast,
         setHighContrast,
-        loginAsRole,
+        login,
         logout,
       }}
     >
