@@ -102,7 +102,7 @@ const CreateUserModalForm: React.FC<{
           (!isEditing || editingUser?.correo.toLowerCase() !== correoNorm)
       );
       if (emailDuplicated) {
-        errs.correo = 'El correo proporcionado ya existe en el sistema (RN-ADM-01.1).';
+        errs.correo = 'El correo proporcionado ya existe en el sistema.';
       }
     }
 
@@ -114,11 +114,11 @@ const CreateUserModalForm: React.FC<{
     }
 
     if (!isEditing && password.length < 8) {
-      errs.password = 'La contraseña inicial debe tener al menos 8 caracteres (RNF-SEG-01).';
+      errs.password = 'La contraseña inicial debe tener al menos 8 caracteres.';
     }
     if (isEditing && password.length > 0 && password.length < 8) {
       errs.password =
-        'Si deseas cambiar la contraseña, debe tener al menos 8 caracteres (RNF-SEG-01).';
+        'Si deseas cambiar la contraseña, debe tener al menos 8 caracteres.';
     }
 
     setFieldErrors(errs);
@@ -188,7 +188,7 @@ const CreateUserModalForm: React.FC<{
             <h3 className="text-sm font-semibold text-fg">
               {isEditing
                 ? `Editar cuenta de usuario · ${editingUser.nombre}`
-                : 'Registrar nueva cuenta de usuario (RF-ADM-01)'}
+                : 'Registrar nueva cuenta de usuario'}
             </h3>
           </div>
           <button
@@ -284,7 +284,7 @@ const CreateUserModalForm: React.FC<{
 
           <div>
             <label className="block text-[11px] font-medium text-fg-soft mb-1">
-              Correo electrónico autorizado (RNF-SEG-06) *
+              Correo electrónico autorizado *
             </label>
             <input
               type="email"

@@ -131,8 +131,8 @@ export const ProgramaPage: React.FC = () => {
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
             {hasSelectedObra
-              ? `Obra #${selectedObra.id} · Fechas programadas de Obra_Conceptos (RF-SUP-05)`
-              : 'Monitoreo de actividades críticas (RF-SUP-05)'}
+              ? `${selectedObra.nombre} · Programa de ejecución y fechas programadas`
+              : 'Monitoreo de actividades críticas'}
           </p>
           <div className="flex flex-wrap items-center gap-3 mt-1">
             <h1 className="text-2xl font-normal text-fg tracking-tight">
@@ -275,7 +275,7 @@ export const ProgramaPage: React.FC = () => {
             </h2>
           </div>
           <span className="text-[11px] text-fg-muted">
-            Fuente: GET /obras-contratos/obras/{idObraNum ?? '—'}/actividades-criticas
+            Actualizado desde el programa vigente
           </span>
         </div>
 

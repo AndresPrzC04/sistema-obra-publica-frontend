@@ -14,6 +14,10 @@ import {
   Loader2,
   RefreshCw,
   ShieldAlert,
+  AlertTriangle,
+  Download,
+  Trash2,
+  FolderOpen,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useObra } from '../context/ObraContext';
@@ -44,20 +48,28 @@ import {
 type SubTabId = 'notas' | 'reportes' | 'calidad';
 const PAGE_SIZE = 20;
 const MIN_FOTOS_REPORTE_DIARIO = 5;
-const EXEMPT_PHOTO_NOTE_CLAVES = new Set([
-  'APERTURA',
-  'SUSPENSION',
-  'SUSPENSION_TEMPORAL',
-  'REANUDACION',
-  'CIERRE',
-]);
+const MAX_2_DECIMALES_REGEX = /^\d+(\.\d{1,2})?$/;
 
 function getMinFotosForNota(clave?: string | null): number {
   const upper = (clave ?? '').trim().toUpperCase();
-  if (!upper) return 5;
-  if (EXEMPT_PHOTO_NOTE_CLAVES.has(upper)) return 0;
-  if (upper.includes('TERMINACION')) return 6;
-  return 5;
+  return upper.includes('TERMINACION') ? 6 : 0;
+}
+
+function triggerBlobDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function getFileDisplayName(ruta?: string | null, fallback = 'archivo'): string {
+  if (!ruta) return fallback;
+  const parts = ruta.split(/[\\/]/);
+  return parts[parts.length - 1] || fallback;
 }
 
 const INCIDENCIA_BADGE: Record<IncidenteEstatusBackend, { label: string; cls: string }> = {
@@ -89,10 +101,16 @@ type SatSignTarget =
   | { kind: 'NOTA'; nota: BackendBitacoraNota }
   | { kind: 'REPORTE'; reporte: BackendReporteDiario };
 
-export const BitacoraPage: React.FC = () => {
+interface BitacoraPageProps {
+  onNavigateSection?: (section: string) => void;
+}
+
+export const BitacoraPage: React.FC<BitacoraPageProps> = ({ onNavigateSection }) => {
   const { user } = useAuth();
   const { selectedObra, hasSelectedObra } = useObra();
   const { notifySuccess, notifyError } = useToast();
+  const [downloadingDocKey, setDownloadingDocKey] = useState<string | null>(null);
+  const [deletingEvidenciaId, setDeletingEvidenciaId] = useState<number | null>(null);
 
   const idObraNum = useMemo(() => {
     const id = selectedObra.idObra ?? Number(selectedObra.id);
@@ -345,8 +363,12 @@ export const BitacoraPage: React.FC = () => {
   const validateReporteForm = (): boolean => {
     const errs: Record<string, string> = {};
     if (!repFecha) errs.fecha = 'Selecciona la fecha del reporte.';
-    const avanceNum = Number(repAvance);
-    if (Number.isNaN(avanceNum) || avanceNum < 0 || avanceNum > 100) {
+    const avanceTrim = repAvance.trim();
+    const avanceNum = Number(avanceTrim);
+    if (!avanceTrim || !MAX_2_DECIMALES_REGEX.test(avanceTrim)) {
+      errs.avance =
+        'Captura un porcentaje válido con máximo 2 decimales (ej. 12.50), sin redondeo automático.';
+    } else if (Number.isNaN(avanceNum) || avanceNum < 0 || avanceNum > 100) {
       errs.avance = 'El avance físico debe estar entre 0 y 100%.';
     }
     const lluviaNum = Number(repHorasLluvia);
@@ -433,7 +455,7 @@ export const BitacoraPage: React.FC = () => {
 
   const handleEnviarReporte = async (rep: BackendReporteDiario) => {
     if (rep.evidencias.length < MIN_FOTOS_REPORTE_DIARIO) {
-      const msg = `El Reporte #${rep.id_reporte} tiene ${rep.evidencias.length} / ${MIN_FOTOS_REPORTE_DIARIO} fotos mínimas. Adjunta al menos ${MIN_FOTOS_REPORTE_DIARIO} fotografías (editando el borrador) antes de enviarlo.`;
+      const msg = `El reporte del ${rep.fecha_reporte} tiene ${rep.evidencias.length} / ${MIN_FOTOS_REPORTE_DIARIO} fotos mínimas. Adjunta al menos ${MIN_FOTOS_REPORTE_DIARIO} fotografías (editando el borrador) antes de enviarlo.`;
       setErrorMsg(msg);
       notifyError('Enviar reporte diario', msg);
       return;
@@ -459,13 +481,102 @@ export const BitacoraPage: React.FC = () => {
 
   const handleOpenFirmaReporte = (rep: BackendReporteDiario) => {
     if (rep.evidencias.length < MIN_FOTOS_REPORTE_DIARIO) {
-      const msg = `El Reporte #${rep.id_reporte} tiene ${rep.evidencias.length} / ${MIN_FOTOS_REPORTE_DIARIO} fotos mínimas. Adjunta al menos ${MIN_FOTOS_REPORTE_DIARIO} fotografías antes de firmarlo.`;
+      const msg = `El reporte del ${rep.fecha_reporte} tiene ${rep.evidencias.length} / ${MIN_FOTOS_REPORTE_DIARIO} fotos mínimas. Adjunta al menos ${MIN_FOTOS_REPORTE_DIARIO} fotografías antes de firmarlo.`;
       setErrorMsg(msg);
       notifyError('Firmar reporte diario', msg);
       return;
     }
     setSatTarget({ kind: 'REPORTE', reporte: rep });
   };
+
+  const handleDownloadBitacoraFile = async (
+    categoria: 'EVIDENCIA' | 'PRUEBA_CALIDAD',
+    idDocumento: number,
+    fallbackName: string
+  ) => {
+    if (!idObraNum) return;
+    const key = `${categoria}-${idDocumento}`;
+    setDownloadingDocKey(key);
+    try {
+      const { blob, fileName } = await obrasService.downloadDocumentoObra(
+        idObraNum,
+        categoria,
+        idDocumento
+      );
+      const resolvedName = fileName || fallbackName;
+      triggerBlobDownload(blob, resolvedName);
+      notifySuccess('Descargar archivo', `Archivo "${resolvedName}" descargado.`);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo descargar el archivo desde el servidor.';
+      setErrorMsg(msg);
+      notifyError('Descargar archivo', msg);
+    } finally {
+      setDownloadingDocKey(null);
+    }
+  };
+
+  const handleDeleteEvidenciaReporte = async (idEvidencia: number) => {
+    setDeletingEvidenciaId(idEvidencia);
+    try {
+      await bitacoraService.deleteEvidencia(idEvidencia);
+      setEditingReporte((prev) =>
+        prev
+          ? {
+              ...prev,
+              evidencias: prev.evidencias.filter((ev) => ev.id_evidencia !== idEvidencia),
+            }
+          : null
+      );
+      notifySuccess('Quitar fotografía', 'Fotografía eliminada del borrador del reporte.');
+      await loadAllBitacoraData();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo eliminar la fotografía del reporte diario.';
+      setErrorMsg(msg);
+      notifyError('Quitar fotografía', msg);
+    } finally {
+      setDeletingEvidenciaId(null);
+    }
+  };
+
+  const globalAdvertenciasCalidad = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const n of notas) {
+      for (const adv of n.advertencias_calidad) {
+        const clean = adv.trim();
+        if (clean && !seen.has(clean)) {
+          seen.add(clean);
+          list.push(clean);
+        }
+      }
+    }
+    for (const r of reportes) {
+      for (const adv of r.advertencias_calidad) {
+        const clean = adv.trim();
+        if (clean && !seen.has(clean)) {
+          seen.add(clean);
+          list.push(clean);
+        }
+      }
+    }
+    if (list.length === 0) {
+      const rechazadas = pruebas.filter(
+        (p) => (p.clave_dictamen ?? '').toUpperCase() === 'RECHAZADO'
+      );
+      if (rechazadas.length > 0) {
+        list.push(
+          `Existen ${rechazadas.length} prueba(s) de laboratorio con dictamen RECHAZADO en esta obra.`
+        );
+      }
+    }
+    return list;
+  }, [notas, reportes, pruebas]);
 
   const handleUpdateIncidente = async (
     idIncidente: number,
@@ -537,7 +648,7 @@ export const BitacoraPage: React.FC = () => {
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
             {hasSelectedObra
-              ? `Obra #${selectedObra.id} · Bitácora multifirma, Supervisión y Calidad`
+              ? `${selectedObra.nombre} · Bitácora multifirma, Supervisión y Calidad`
               : 'Bitácora, Reportes Diarios y Control de Calidad'}
           </p>
           <h1 className="text-2xl font-normal text-fg tracking-tight mt-0.5">
@@ -572,6 +683,26 @@ export const BitacoraPage: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Banner global único de advertencias de pruebas de laboratorio rechazadas */}
+      {globalAdvertenciasCalidad.length > 0 && (
+        <div
+          role="alert"
+          className="p-3.5 rounded-xl bg-warn-bg/70 border border-warn-line text-warn-fg flex items-start gap-2.5 text-xs"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="font-semibold">
+              Advertencia de pruebas de laboratorio rechazadas en la obra:
+            </p>
+            <ul className="list-disc pl-4 text-[11px] space-y-0.5">
+              {globalAdvertenciasCalidad.map((adv, idx) => (
+                <li key={idx}>{adv}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
 
       {/* Pestañas internas */}
       <div className="border-b border-line flex items-center gap-5 overflow-x-auto text-xs">
@@ -724,15 +855,7 @@ export const BitacoraPage: React.FC = () => {
                       {nota.descripcion}
                     </p>
 
-                    {/* Advertencias de calidad */}
-                    {nota.advertencias_calidad.length > 0 && (
-                      <div className="p-2.5 rounded-lg bg-warn-bg/60 border border-warn-line text-warn-fg text-[11px]">
-                        <strong>Advertencias de calidad:</strong>{' '}
-                        {nota.advertencias_calidad.join(' · ')}
-                      </div>
-                    )}
-
-                    {/* Lista de firmas estampadas (BitacoraNotaFirmaPublic) */}
+                    {/* Lista de firmas estampadas */}
                     <div className="p-3 rounded-lg bg-canvas border border-line space-y-2">
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="font-semibold text-fg">
@@ -820,14 +943,44 @@ export const BitacoraPage: React.FC = () => {
                                 <Camera className="w-3.5 h-3.5" />
                                 {fotosActuales} evidencia(s):
                               </span>
-                              {nota.evidencias.map((ev) => (
-                                <span
-                                  key={ev.id_evidencia}
-                                  className="px-2 py-0.5 rounded bg-subtle text-fg-soft font-mono text-[10px]"
+                              {nota.evidencias.map((ev) => {
+                                const docKey = `EVIDENCIA-${ev.id_evidencia}`;
+                                const label =
+                                  ev.descripcion_pie_foto ||
+                                  getFileDisplayName(ev.ruta_archivo, `evidencia_${ev.id_evidencia}`);
+                                return (
+                                  <button
+                                    key={ev.id_evidencia}
+                                    type="button"
+                                    disabled={downloadingDocKey === docKey}
+                                    onClick={() =>
+                                      void handleDownloadBitacoraFile(
+                                        'EVIDENCIA',
+                                        ev.id_evidencia,
+                                        getFileDisplayName(ev.ruta_archivo, `evidencia_${ev.id_evidencia}`)
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-line-strong bg-canvas hover:border-brand text-accent font-medium text-[10px] cursor-pointer disabled:opacity-50"
+                                  >
+                                    {downloadingDocKey === docKey ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Download className="w-3 h-3" />
+                                    )}
+                                    <span className="truncate max-w-48">{label}</span>
+                                  </button>
+                                );
+                              })}
+                              {onNavigateSection && (
+                                <button
+                                  type="button"
+                                  onClick={() => onNavigateSection('cierre')}
+                                  className="inline-flex items-center gap-1 text-[10px] font-medium text-fg-muted hover:text-accent hover:underline cursor-pointer"
                                 >
-                                  {ev.descripcion_pie_foto || ev.ruta_archivo}
-                                </span>
-                              ))}
+                                  <FolderOpen className="w-3 h-3" />
+                                  <span>Ver en Documentos</span>
+                                </button>
+                              )}
                             </>
                           )}
                         </div>
@@ -884,11 +1037,11 @@ export const BitacoraPage: React.FC = () => {
                 <div>
                   <h2 className="text-sm font-semibold text-fg">
                     {editingReporte
-                      ? `Editar Reporte Diario #${editingReporte.id_reporte} (${editingReporte.fecha_reporte})`
+                      ? `Editar Reporte Diario (${editingReporte.fecha_reporte})`
                       : 'Nuevo Reporte Diario de Supervisión (Borrador)'}
                   </h2>
                   <p className="text-[11px] text-fg-muted">
-                    Ciclo normativo: BORRADOR → ENVIADO → FIRMADO con sello SAT (RF-SUP-03).
+                    Ciclo operativo: BORRADOR → ENVIADO → FIRMADO con sello electrónico.
                   </p>
                 </div>
                 {editingReporte && (
@@ -921,17 +1074,28 @@ export const BitacoraPage: React.FC = () => {
 
                 <div>
                   <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                    Avance físico reportado (%) *
+                    Avance físico reportado (% · máx. 2 decimales) *
                   </label>
                   <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    step="0.5"
+                    type="text"
+                    inputMode="decimal"
                     disabled={savingReporte}
                     onKeyDown={blockNegativeKey}
                     value={repAvance}
-                    onChange={(e) => setRepAvance(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setRepAvance(val);
+                      if (val.trim() && !MAX_2_DECIMALES_REGEX.test(val.trim())) {
+                        setRepFieldErrors((p) => ({
+                          ...p,
+                          avance:
+                            'Captura un porcentaje válido con máximo 2 decimales (ej. 12.50).',
+                        }));
+                      } else {
+                        setRepFieldErrors((p) => ({ ...p, avance: '' }));
+                      }
+                    }}
+                    placeholder="Ej. 45.25"
                     className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
                   />
                   {repFieldErrors.avance && (
@@ -1124,13 +1288,71 @@ export const BitacoraPage: React.FC = () => {
                   );
                 })()}
 
+                {editingReporte &&
+                  editingReporte.estatus_reporte === 'BORRADOR' &&
+                  editingReporte.evidencias.length > 0 && (
+                    <div className="p-3 rounded-lg bg-canvas border border-line space-y-2">
+                      <p className="text-[11px] font-semibold text-fg">
+                        Fotografías ya cargadas en este borrador ({editingReporte.evidencias.length})
+                      </p>
+                      <ul className="space-y-1.5">
+                        {editingReporte.evidencias.map((ev) => {
+                          const docKey = `EVIDENCIA-${ev.id_evidencia}`;
+                          const isDeleting = deletingEvidenciaId === ev.id_evidencia;
+                          const displayName =
+                            ev.descripcion_pie_foto ||
+                            getFileDisplayName(ev.ruta_archivo, `fotografia_${ev.id_evidencia}`);
+                          return (
+                            <li
+                              key={ev.id_evidencia}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-surface border border-line text-[11px]"
+                            >
+                              <button
+                                type="button"
+                                disabled={downloadingDocKey === docKey}
+                                onClick={() =>
+                                  void handleDownloadBitacoraFile(
+                                    'EVIDENCIA',
+                                    ev.id_evidencia,
+                                    getFileDisplayName(ev.ruta_archivo, `fotografia_${ev.id_evidencia}`)
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 text-accent hover:underline font-medium cursor-pointer min-w-0"
+                              >
+                                {downloadingDocKey === docKey ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                ) : (
+                                  <Download className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span className="truncate max-w-xs">{displayName}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={() => void handleDeleteEvidenciaReporte(ev.id_evidencia)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-danger-line text-danger-fg hover:bg-danger-bg text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                {isDeleting ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3 h-3" />
+                                )}
+                                <span>Quitar</span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+
                 <FileDropzone
                   files={repFiles}
                   onChange={setRepFiles}
                   maxFiles={6}
                   imagesOnly
                   disabled={savingReporte}
-                  helperText="Evidencia fotográfica del reporte diario (JPG/PNG · máx. 10 MB c/u · hasta 6)"
+                  helperText="Evidencia fotográfica del reporte diario (JPG/PNG · máx. 25 MB c/u · hasta 6)"
                 />
               </div>
 
@@ -1177,7 +1399,7 @@ export const BitacoraPage: React.FC = () => {
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-fg">
-                          Reporte #{rep.id_reporte} · {rep.fecha_reporte}
+                          Reporte Diario · {rep.fecha_reporte}
                         </span>
                         <StatusBadge status={rep.estatus_reporte as BadgeVariant} />
                         <span
@@ -1328,6 +1550,53 @@ export const BitacoraPage: React.FC = () => {
                         })}
                       </div>
                     )}
+                    {/* Evidencias fotográficas del reporte diario (clicables) */}
+                    {rep.evidencias.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                        <span className="inline-flex items-center gap-1 font-semibold text-accent">
+                          <Camera className="w-3.5 h-3.5" />
+                          {rep.evidencias.length} fotografía(s):
+                        </span>
+                        {rep.evidencias.map((ev) => {
+                          const docKey = `EVIDENCIA-${ev.id_evidencia}`;
+                          const label =
+                            ev.descripcion_pie_foto ||
+                            getFileDisplayName(ev.ruta_archivo, `foto_${ev.id_evidencia}`);
+                          return (
+                            <button
+                              key={ev.id_evidencia}
+                              type="button"
+                              disabled={downloadingDocKey === docKey}
+                              onClick={() =>
+                                void handleDownloadBitacoraFile(
+                                  'EVIDENCIA',
+                                  ev.id_evidencia,
+                                  getFileDisplayName(ev.ruta_archivo, `foto_${ev.id_evidencia}`)
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-line-strong bg-canvas hover:border-brand text-accent font-medium text-[10px] cursor-pointer disabled:opacity-50"
+                            >
+                              {downloadingDocKey === docKey ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Download className="w-3 h-3" />
+                              )}
+                              <span className="truncate max-w-44">{label}</span>
+                            </button>
+                          );
+                        })}
+                        {onNavigateSection && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigateSection('cierre')}
+                            className="inline-flex items-center gap-1 text-[10px] font-medium text-fg-muted hover:text-accent hover:underline cursor-pointer"
+                          >
+                            <FolderOpen className="w-3 h-3" />
+                            <span>Ver en Documentos</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </article>
                 );
               })}
@@ -1376,7 +1645,7 @@ export const BitacoraPage: React.FC = () => {
             >
               <div>
                 <h2 className="text-sm font-semibold text-fg">
-                  Registrar Prueba de Laboratorio (POST /calidad-pruebas/upload)
+                  Registrar Prueba de Laboratorio
                 </h2>
                 <p className="text-[11px] text-fg-muted">
                   Sube el dictamen PDF de laboratorio; pruebas RECHAZADAS generan advertencias
@@ -1488,7 +1757,7 @@ export const BitacoraPage: React.FC = () => {
                   maxFiles={1}
                   accept=".pdf"
                   disabled={savingPrueba}
-                  helperText="Adjunta el reporte de laboratorio en PDF (máx. 10 MB) *"
+                  helperText="Adjunta el reporte de laboratorio en PDF (máx. 25 MB) *"
                 />
                 {calFieldErrors.archivo && (
                   <p className="text-[11px] text-danger-fg mt-1">{calFieldErrors.archivo}</p>
@@ -1515,7 +1784,7 @@ export const BitacoraPage: React.FC = () => {
                 Pruebas de laboratorio registradas ({pruebas.length})
               </span>
               <span className="text-fg-muted text-[11px]">
-                GET /bitacora-expediente/obras/{idObraNum ?? '—'}/calidad-pruebas
+                Dictámenes y reportes oficiales en PDF
               </span>
             </div>
 
@@ -1559,9 +1828,42 @@ export const BitacoraPage: React.FC = () => {
                           <strong className="text-fg">{p.valor_obtenido}</strong>
                         </p>
                       </div>
-                      <span className="text-[10px] font-mono text-fg-muted truncate max-w-60">
-                        {p.url_reporte_laboratorio}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={downloadingDocKey === `PRUEBA_CALIDAD-${p.id_prueba}`}
+                          onClick={() =>
+                            void handleDownloadBitacoraFile(
+                              'PRUEBA_CALIDAD',
+                              p.id_prueba,
+                              getFileDisplayName(
+                                p.url_reporte_laboratorio,
+                                `prueba_laboratorio_${p.fecha_muestreo}.pdf`
+                              )
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-line-strong bg-canvas hover:border-brand text-[11px] font-semibold text-accent cursor-pointer disabled:opacity-50"
+                        >
+                          {downloadingDocKey === `PRUEBA_CALIDAD-${p.id_prueba}` ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                          <span className="truncate max-w-48">
+                            {getFileDisplayName(p.url_reporte_laboratorio, 'Reporte PDF')}
+                          </span>
+                        </button>
+                        {onNavigateSection && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigateSection('cierre')}
+                            className="inline-flex items-center gap-1 text-[10px] font-medium text-fg-muted hover:text-accent hover:underline cursor-pointer"
+                          >
+                            <FolderOpen className="w-3 h-3" />
+                            <span>Ver en Documentos</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}

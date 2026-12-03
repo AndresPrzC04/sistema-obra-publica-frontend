@@ -13,9 +13,9 @@ interface FileDropzoneProps {
   helperText?: string;
 }
 
-const MAX_FILES_HARD_CAP = 6; // RNF-REN-01 / RNF-USA-05: máximo 6 archivos por carga
-const MAX_SINGLE_FILE_BYTES = BUSINESS_CONSTANTS.MAX_FILE_SIZE_BYTES; // 10 MB por archivo
-const MAX_BATCH_BYTES = 60 * 1024 * 1024; // 60 MB máximo por carga múltiple
+const MAX_FILES_HARD_CAP = 6; // Máximo 6 archivos por carga
+const MAX_SINGLE_FILE_BYTES = BUSINESS_CONSTANTS.MAX_FILE_SIZE_BYTES; // 25 MB por archivo
+const MAX_BATCH_BYTES = BUSINESS_CONSTANTS.MAX_TOTAL_BATCH_SIZE_BYTES; // 150 MB máximo por carga múltiple
 
 const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
   '.exe',
@@ -87,7 +87,7 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
     for (const file of incoming) {
       if (nextFiles.length >= effectiveMaxFiles) {
         setError(
-          `Límite alcanzado: máximo ${effectiveMaxFiles} archivo(s) permitido(s) por carga (RNF-REN-01).`
+          `Límite alcanzado: máximo ${effectiveMaxFiles} archivo(s) permitido(s) por carga.`
         );
         break;
       }
@@ -95,7 +95,7 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
       const ext = getExtension(file.name);
       if (!ext || BLOCKED_EXECUTABLE_EXTENSIONS.has(ext)) {
         setError(
-          `Archivo bloqueado por seguridad: "${file.name}" tiene una extensión ejecutable o no permitida (RNF-USA-05).`
+          `Archivo bloqueado por seguridad: "${file.name}" tiene una extensión ejecutable o no permitida.`
         );
         continue;
       }
@@ -111,7 +111,7 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
 
       if (file.size > MAX_SINGLE_FILE_BYTES) {
         setError(
-          `"${file.name}" excede el tamaño máximo permitido de 10 MB por archivo (RNF-REN-01).`
+          `"${file.name}" excede el tamaño máximo permitido de 25 MB por archivo.`
         );
         continue;
       }
@@ -125,7 +125,7 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
       const projectedBytes =
         nextFiles.reduce((acc, f) => acc + f.size, 0) + file.size;
       if (projectedBytes > MAX_BATCH_BYTES) {
-        setError('La carga acumulada excede el límite máximo de 60 MB (RNF-REN-01).');
+        setError('La carga acumulada excede el límite máximo de 150 MB.');
         break;
       }
 
@@ -186,7 +186,7 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
         </p>
         <p className="text-[11px] text-fg-muted mt-1">
           {helperText ??
-            `Formatos: ${Array.from(acceptedExts).join(', ')} · Máx. 10 MB c/u (hasta ${effectiveMaxFiles} archivos · sin ejecutables)`}
+            `Formatos: ${Array.from(acceptedExts).join(', ')} · Máx. 25 MB c/u (hasta ${effectiveMaxFiles} archivos · sin ejecutables)`}
         </p>
       </div>
 

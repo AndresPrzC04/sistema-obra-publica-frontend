@@ -214,7 +214,7 @@ export const MisObrasPage: React.FC<MisObrasPageProps> = ({
         setObraFieldErrors({});
         notifySuccess(
           opName,
-          `Obra #${updated.id} (${updated.nombre}) actualizada correctamente.`
+          `Obra "${updated.nombre}" actualizada correctamente.`
         );
       } else {
         const created = await addObra({
@@ -234,7 +234,7 @@ export const MisObrasPage: React.FC<MisObrasPageProps> = ({
         setShowNewObraModal(false);
         notifySuccess(
           opName,
-          `Obra #${created.id} (${created.nombre}) registrada correctamente.`
+          `Obra "${created.nombre}" registrada correctamente.`
         );
       }
       await loadFilteredObras(search, statusFilter);
@@ -383,7 +383,7 @@ export const MisObrasPage: React.FC<MisObrasPageProps> = ({
                 <div className="space-y-2.5">
                   <div className="flex items-start justify-between gap-3">
                     <span className="text-[11px] font-semibold text-accent">
-                      Obra #{obra.id} · {obra.contrato}
+                      Contrato: {obra.contrato}
                     </span>
                     <StatusBadge status={obra.estado} />
                   </div>
@@ -409,8 +409,8 @@ export const MisObrasPage: React.FC<MisObrasPageProps> = ({
                       <AlertTriangle className="w-4 h-4 shrink-0" />
                       <span>
                         Requiere suplente operativo
-                        {obra.vacanteRol ? ` (${obra.vacanteRol})` : ''}. Trámites pausados
-                        (RN-ADM-03.4).
+                        {obra.vacanteRol ? ` (${obra.vacanteRol})` : ''}. Trámites pausados hasta
+                        su asignación.
                       </span>
                     </div>
                   )}
@@ -520,11 +520,11 @@ export const MisObrasPage: React.FC<MisObrasPageProps> = ({
                 )}
                 <div>
                   <h3 className="text-sm font-semibold text-fg">
-                    {editingObra ? `Editar obra #${editingObra.id}` : 'Alta de Obra nueva'}
+                    {editingObra ? 'Editar obra' : 'Alta de Obra nueva'}
                   </h3>
                   {editingObra && (
                     <p className="text-[11px] text-fg-muted">
-                      PATCH /obras-contratos/obras/{editingObra.id} · Disponible mientras esté EN_CONFIGURACION
+                      Editable mientras la obra permanezca en configuración inicial.
                     </p>
                   )}
                 </div>

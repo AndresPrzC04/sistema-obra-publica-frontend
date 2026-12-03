@@ -340,7 +340,7 @@ export const AdminCatalogosTab: React.FC = () => {
         await adminService.desactivarEstatus(id);
         setEstatusList((prev) => prev.filter((item) => item.id_estatus !== id));
       }
-      const msg = 'Elemento desactivado lógicamente (RN-ADM-05.1).';
+      const msg = 'Elemento desactivado correctamente.';
       setCatalogSuccess(msg);
       notifySuccess('Desactivar elemento de catálogo', msg);
     } catch (err) {
@@ -655,10 +655,10 @@ export const AdminCatalogosTab: React.FC = () => {
               <Layers className="w-4 h-4 text-accent" />
               <div>
                 <h2 className="text-sm font-semibold text-fg">
-                  Catálogos Maestros Institucionales (RF-ADM-05)
+                  Catálogos Maestros Institucionales
                 </h2>
                 <p className="text-[11px] text-fg-muted">
-                  Altas, consultas y desactivación lógica conectadas a FastAPI (RN-ADM-05.1).
+                  Altas, consultas y desactivación lógica de catálogos institucionales.
                 </p>
               </div>
             </div>

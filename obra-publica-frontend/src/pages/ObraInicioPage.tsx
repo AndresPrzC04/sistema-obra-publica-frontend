@@ -277,7 +277,7 @@ export const ObraInicioPage: React.FC<ObraInicioPageProps> = ({ onNavigateSectio
             {isDirectivo && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-subtle border border-line-strong text-fg-soft text-[10px] font-semibold">
                 <Eye className="w-3 h-3" />
-                Solo lectura (RF-DIR-02)
+                Solo lectura
               </span>
             )}
           </div>
@@ -497,7 +497,7 @@ export const ObraInicioPage: React.FC<ObraInicioPageProps> = ({ onNavigateSectio
                           {alerta.severidad} · {alerta.tipo}
                         </span>
                         <span className="text-[10px] opacity-80">
-                          · Obra #{alerta.id_obra} ({alerta.nombre_obra})
+                          · {alerta.nombre_obra}
                         </span>
                       </div>
                       <p className="text-xs font-medium">{alerta.mensaje}</p>
@@ -530,7 +530,7 @@ export const ObraInicioPage: React.FC<ObraInicioPageProps> = ({ onNavigateSectio
                   Histórico de Avances Físico Real vs. Financiero
                 </h2>
                 <p className="text-[11px] text-fg-muted">
-                  Cortes oficiales registrados en GET /obras-contratos/obras/{selectedIdObra ?? '—'}/avances-fisicos
+                  Cortes oficiales registrados en el historial de la obra
                 </p>
               </div>
             </div>
@@ -692,7 +692,7 @@ export const ObraInicioPage: React.FC<ObraInicioPageProps> = ({ onNavigateSectio
           <div className="px-5 py-4 border-b border-line flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-fg">
-                Tablero Ejecutivo Consolidado (RF-DIR-01)
+                Tablero Ejecutivo Consolidado
               </h2>
               <p className="text-[11px] text-fg-muted">
                 Desglose por obra de los 4 indicadores de avance y validación de candado físico-financiero.
@@ -726,7 +726,7 @@ export const ObraInicioPage: React.FC<ObraInicioPageProps> = ({ onNavigateSectio
                   <tr key={item.id_obra} className="hover:bg-subtle/50">
                     <td className="py-3 px-4">
                       <p className="font-semibold text-fg">
-                        #{item.id_obra} · {item.nombre_obra}
+                        {item.nombre_obra}
                       </p>
                       <p className="text-[10px] text-fg-muted">
                         Contrato: {formatMXN(Number(item.monto_contrato))} · {item.fecha_inicio} →{' '}
@@ -770,7 +770,7 @@ export const ObraInicioPage: React.FC<ObraInicioPageProps> = ({ onNavigateSectio
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-fg-muted">
-        <span>Indicadores calculados directamente por FastAPI.</span>
+        <span>Indicadores actualizados automáticamente desde el servidor.</span>
         <span className="inline-flex items-center gap-1.5">
           <ShieldCheck className="w-3.5 h-3.5 text-ok-fg" />
           Sincronizado con el servidor

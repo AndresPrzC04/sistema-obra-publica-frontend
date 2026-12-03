@@ -91,7 +91,7 @@ export const ReportesPage: React.FC = () => {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'No se pudo obtener el reporte financiero gerencial desde FastAPI.'
+          : 'No se pudo obtener el reporte financiero gerencial.'
       );
       setReporte(null);
     } finally {
@@ -125,7 +125,7 @@ export const ReportesPage: React.FC = () => {
           setErrorMsg(
             err instanceof Error
               ? err.message
-              : 'No se pudo obtener el reporte financiero gerencial desde FastAPI.'
+              : 'No se pudo obtener el reporte financiero gerencial.'
           );
           setReporte(null);
         }
@@ -163,7 +163,7 @@ export const ReportesPage: React.FC = () => {
           formato: formato === 'pdf' ? 'PDF' : 'XLSX',
           fileName: resolvedName,
           actor: user?.nombre ?? 'Usuario autenticado',
-          obraLabel: reporte ? `#${reporte.id_obra} · ${reporte.nombre_obra}` : `Obra #${idTarget}`,
+          obraLabel: reporte ? reporte.nombre_obra : 'Obra seleccionada',
         },
         ...prev,
       ]);
@@ -194,7 +194,7 @@ export const ReportesPage: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
-            Reporte financiero gerencial y exportación oficial (RF-DIR-03)
+            Reporte financiero gerencial y exportación oficial
           </p>
           <h1 className="text-2xl font-normal text-fg tracking-tight mt-0.5">
             Reportes gerenciales
@@ -265,7 +265,7 @@ export const ReportesPage: React.FC = () => {
           ) : (
             selectableObras.map((o) => (
               <option key={o.id} value={String(o.id)}>
-                Obra #{o.id} · {o.nombre}
+                {o.nombre}
               </option>
             ))
           )}
@@ -356,7 +356,7 @@ export const ReportesPage: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
               <div>
                 <h2 className="text-sm font-semibold text-fg">
-                  Detalle Financiero · Obra #{reporte.id_obra} — {reporte.nombre_obra}
+                  Detalle Financiero — {reporte.nombre_obra}
                 </h2>
                 <p className="text-[11px] text-fg-muted">
                   Contratista: {reporte.contratista ?? 'Sin contratista asignado'} · Fecha de
@@ -364,7 +364,7 @@ export const ReportesPage: React.FC = () => {
                 </p>
               </div>
               <span className="px-2.5 py-1 rounded bg-info-bg text-accent text-[11px] font-semibold">
-                GET /directivo/obras/{reporte.id_obra}/reporte-financiero
+                Resumen oficial
               </span>
             </div>
 
@@ -434,8 +434,7 @@ export const ReportesPage: React.FC = () => {
                     }`}
                   >
                     <td className="py-3 px-4">
-                      <p className="font-semibold text-accent">Obra #{row.id_obra}</p>
-                      <p className="font-medium text-fg">{row.nombre_obra}</p>
+                      <p className="font-semibold text-fg">{row.nombre_obra}</p>
                     </td>
                     <td className="py-3 px-3">
                       <span className="px-2 py-0.5 rounded bg-subtle text-[10px] font-semibold text-fg-soft">
@@ -470,17 +469,17 @@ export const ReportesPage: React.FC = () => {
         <div className="flex items-center justify-between">
           <span className="font-semibold text-fg inline-flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-accent" />
-            Trazabilidad de exportaciones (RN-DIR-04.2)
+            Trazabilidad de exportaciones
           </span>
           <span className="text-[10px] text-fg-muted">
-            Auditado automáticamente en servidor (Auditoria_Logs)
+            Auditado automáticamente en servidor
           </span>
         </div>
 
         {auditExports.length === 0 ? (
           <p className="text-[11px] text-fg-muted">
-            Cada descarga en PDF o Excel (.xlsx) es generada y auditada directamente por el
-            backend FastAPI con sello de tiempo, usuario e IP de origen.
+            Cada descarga en PDF o Excel (.xlsx) es generada y auditada directamente en el
+            servidor con sello de tiempo, usuario e IP de origen.
           </p>
         ) : (
           <div className="divide-y divide-line">

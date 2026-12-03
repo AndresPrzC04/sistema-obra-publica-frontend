@@ -11,6 +11,8 @@ import {
   CheckCircle2,
   MailCheck,
   Loader2,
+  KeyRound,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useObra } from '../context/ObraContext';
@@ -112,9 +114,15 @@ function mapBackendUsuario(
 
 export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
   const { user } = useAuth();
-  const { contratistas } = useObra();
+  const { obras, contratistas } = useObra();
   const { notifySuccess, notifyError } = useToast();
   const [correoFieldError, setCorreoFieldError] = useState<string | null>(null);
+  const [resetPwdUser, setResetPwdUser] = useState<AdminUserItem | null>(null);
+  const [resetPwdValue, setResetPwdValue] = useState('');
+  const [resetPwdConfirm, setResetPwdConfirm] = useState('');
+  const [resetPwdFieldErrors, setResetPwdFieldErrors] = useState<Record<string, string>>({});
+  const [resetPwdError, setResetPwdError] = useState<string | null>(null);
+  const [resettingPassword, setResettingPassword] = useState(false);
 
   const [tabOverride, setTabOverride] = useState<{
     fromSection?: string;
@@ -352,11 +360,69 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
     }
   };
 
+  const openResetPasswordModal = (targetUser: AdminUserItem) => {
+    setOpenMenuUserId(null);
+    setResetPwdUser(targetUser);
+    setResetPwdValue('');
+    setResetPwdConfirm('');
+    setResetPwdFieldErrors({});
+    setResetPwdError(null);
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPwdUser) return;
+    setResetPwdError(null);
+
+    const errs: Record<string, string> = {};
+    if (resetPwdValue.length < 8) {
+      errs.password = 'La nueva contraseña debe tener al menos 8 caracteres.';
+    }
+    if (!resetPwdConfirm) {
+      errs.confirm = 'Confirma la nueva contraseña.';
+    } else if (resetPwdConfirm !== resetPwdValue) {
+      errs.confirm = 'Las contraseñas no coinciden.';
+    }
+    setResetPwdFieldErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+
+    setResettingPassword(true);
+    try {
+      await adminService.updateUsuario(resetPwdUser.id, {
+        password: resetPwdValue,
+      });
+      const msg = `Contraseña restablecida correctamente para ${resetPwdUser.nombre}.`;
+      setFeedbackSuccess(msg);
+      notifySuccess('Restablecer contraseña', msg);
+      setResetPwdUser(null);
+      setResetPwdValue('');
+      setResetPwdConfirm('');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo restablecer la contraseña del usuario.';
+      setResetPwdError(msg);
+      notifyError('Restablecer contraseña', msg);
+    } finally {
+      setResettingPassword(false);
+    }
+  };
+
   const usersById = useMemo(() => {
     const map: Record<number, AdminUserItem> = {};
     for (const u of users) map[u.id] = u;
     return map;
   }, [users]);
+
+  const obrasById = useMemo(() => {
+    const map: Record<number, string> = {};
+    for (const o of obras) {
+      const num = o.idObra ?? Number(o.id);
+      if (Number.isInteger(num) && num > 0) map[num] = o.nombre;
+    }
+    return map;
+  }, [obras]);
 
   return (
     <div className="space-y-4">
@@ -535,7 +601,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
                               {row.nombre}
                             </div>
                             <div className="text-[10px] text-fg-muted">
-                              ID #{row.id} · {row.area}
+                              {row.area}
                             </div>
                           </td>
 
@@ -628,6 +694,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
                                   Editar usuario / RFC
                                 </button>
 
+                                <button
+                                  type="button"
+                                  onClick={() => openResetPasswordModal(row)}
+                                  className="w-full text-left px-3 py-1.5 text-fg hover:bg-subtle cursor-pointer font-medium"
+                                >
+                                  Restablecer contraseña
+                                </button>
+
                                 {isActive && (
                                   <button
                                     type="button"
@@ -691,7 +765,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
                 <MailCheck className="w-4 h-4 text-accent" />
                 <div>
                   <h2 className="text-sm font-semibold text-fg">
-                    Diccionario de correos y dominios autorizados (RNF-SEG-06)
+                    Diccionario de correos y dominios autorizados
                   </h2>
                   <p className="text-[11px] text-fg-muted">
                     Controla qué dominios institucionales o de contratistas pueden darse de alta en el sistema.
@@ -847,9 +921,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
                       <span className="min-w-28 font-mono text-[11px] text-accent shrink-0">
                         {entry.accion_nombre || `ACCIÓN #${entry.id_accion}`}
                       </span>
-                      <span className="flex-1 text-fg-muted font-mono text-[11px]">
+                      <span className="flex-1 text-fg-muted font-mono text-[11px] truncate">
                         IP: {entry.ip_origen ?? '—'}
-                        {entry.id_obra ? ` · Obra #${entry.id_obra}` : ' · GLOBAL'}
+                        {entry.id_obra
+                          ? ` · ${obrasById[entry.id_obra] ?? 'Obra registrada'}`
+                          : ' · GLOBAL'}
                       </span>
                     </div>
                   );
@@ -860,7 +936,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
             <div className="pt-1 flex items-center gap-1.5 text-[11px] text-fg-muted">
               <Info className="w-3.5 h-3.5 shrink-0" />
               <span>
-                Esta vista consulta los registros inmutables de GET /usuarios-accesos/auditoria.
+                Esta vista muestra los registros inmutables más recientes de la bitácora de auditoría institucional.
               </span>
             </div>
           </div>
@@ -889,6 +965,115 @@ export const AdminPage: React.FC<AdminPageProps> = ({ activeSubSection }) => {
           void loadAdminData();
         }}
       />
+
+      {resetPwdUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          onClick={() => !resettingPassword && setResetPwdUser(null)}
+        >
+          <form
+            onSubmit={(e) => void handleResetPassword(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-surface border border-line rounded-xl max-w-md w-full p-5 shadow-xl space-y-3.5 text-xs"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-accent shrink-0" />
+                <div>
+                  <h3 className="text-sm font-semibold text-fg">Restablecer contraseña</h3>
+                  <p className="text-[11px] text-fg-muted">
+                    {resetPwdUser.nombre} · {resetPwdUser.correo}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={resettingPassword}
+                onClick={() => setResetPwdUser(null)}
+                aria-label="Cerrar"
+                className="text-fg-muted hover:text-fg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                Nueva contraseña (mín. 8 caracteres) *
+              </label>
+              <input
+                type="password"
+                autoComplete="new-password"
+                disabled={resettingPassword}
+                value={resetPwdValue}
+                onChange={(e) => {
+                  setResetPwdValue(e.target.value);
+                  setResetPwdFieldErrors((p) => ({ ...p, password: '' }));
+                }}
+                placeholder="Ingresa la nueva contraseña"
+                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+              />
+              {resetPwdFieldErrors.password && (
+                <p className="text-[11px] text-danger-fg mt-1">{resetPwdFieldErrors.password}</p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-fg-soft mb-1">
+                Confirmar nueva contraseña *
+              </label>
+              <input
+                type="password"
+                autoComplete="new-password"
+                disabled={resettingPassword}
+                value={resetPwdConfirm}
+                onChange={(e) => {
+                  setResetPwdConfirm(e.target.value);
+                  setResetPwdFieldErrors((p) => ({ ...p, confirm: '' }));
+                }}
+                placeholder="Repite la nueva contraseña"
+                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
+              />
+              {resetPwdFieldErrors.confirm && (
+                <p className="text-[11px] text-danger-fg mt-1">{resetPwdFieldErrors.confirm}</p>
+              )}
+            </div>
+
+            {resetPwdError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 p-2.5 rounded-lg bg-danger-bg border border-danger-line text-danger-fg"
+              >
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{resetPwdError}</span>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-line">
+              <button
+                type="button"
+                disabled={resettingPassword}
+                onClick={() => setResetPwdUser(null)}
+                className="px-3 py-1.5 rounded-lg border border-line-strong font-medium cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={resettingPassword}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-60 text-white font-semibold cursor-pointer"
+              >
+                {resettingPassword && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {resettingPassword ? 'Guardando...' : 'Actualizar contraseña'}
+                </span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

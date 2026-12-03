@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { BookOpen, X, ShieldAlert, Loader2, Camera } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { FileDropzone } from '../common/FileDropzone';
 import { useToast } from '../common/ToastProvider';
 import {
@@ -19,28 +20,53 @@ interface BitacoraNotaModalProps {
   onSaved: (nota: BackendBitacoraNota, mode: 'create' | 'edit') => void;
 }
 
-const EXEMPT_PHOTO_NOTE_CLAVES = new Set([
+const SUPERVISOR_EXCLUDED_NOTE_CLAVES = new Set([
   'APERTURA',
+  'CIERRE',
   'SUSPENSION',
   'SUSPENSION_TEMPORAL',
   'REANUDACION',
-  'CIERRE',
+  'AVISO_TERMINACION',
 ]);
 
-function resolveMinFotosNota(claveTipoNota: string, metaMinImagenes?: number): number {
+const ROLE_ALLOWED_NOTE_CLAVES: Record<string, Set<string>> = {
+  RESIDENTE: new Set([
+    'APERTURA',
+    'ORDEN_TRABAJO',
+    'AUTORIZACION_ADICIONALES',
+    'AUTORIZACION_ADICIONAL',
+    'SUSPENSION_TEMPORAL',
+    'SUSPENSION',
+    'REANUDACION',
+    'CIERRE',
+  ]),
+  SUPERINTENDENTE: new Set([
+    'SOLICITUD',
+    'INCIDENTE_OPERATIVO',
+    'RESPUESTA',
+    'AVISO_TERMINACION',
+  ]),
+};
+
+function resolveMinFotosNota(claveTipoNota: string): number {
   const upper = claveTipoNota.trim().toUpperCase();
-  if (EXEMPT_PHOTO_NOTE_CLAVES.has(upper)) return 0;
-  if (upper.includes('TERMINACION')) return Math.max(metaMinImagenes ?? 0, 6);
-  return Math.max(metaMinImagenes ?? 0, 5);
+  return upper.includes('TERMINACION') ? 6 : 0;
 }
 
 const FALLBACK_TIPOS: readonly { clave: string; nombre: string; min_imagenes: number }[] = [
-  { clave: 'ORDINARIA', nombre: 'Nota Ordinaria / Seguimiento', min_imagenes: 5 },
+  { clave: 'SEGUIMIENTO', nombre: 'Seguimiento de Obra', min_imagenes: 0 },
   { clave: 'APERTURA', nombre: 'Nota de Apertura de Bitácora', min_imagenes: 0 },
+  { clave: 'ORDEN_TRABAJO', nombre: 'Orden de Trabajo', min_imagenes: 0 },
+  { clave: 'SOLICITUD', nombre: 'Solicitud Técnica', min_imagenes: 0 },
+  { clave: 'INCIDENTE_OPERATIVO', nombre: 'Incidente Operativo', min_imagenes: 0 },
+  { clave: 'INCIDENCIA_CAMPO', nombre: 'Incidencia en Campo', min_imagenes: 0 },
+  { clave: 'ACUERDO_JUNTA', nombre: 'Acuerdo de Junta', min_imagenes: 0 },
+  { clave: 'DICTAMEN_CALIDAD', nombre: 'Dictamen de Calidad', min_imagenes: 0 },
+  { clave: 'RESPUESTA', nombre: 'Respuesta Técnica', min_imagenes: 0 },
   { clave: 'AVISO_TERMINACION', nombre: 'Aviso de Terminación (6 fotos)', min_imagenes: 6 },
   { clave: 'SUSPENSION_TEMPORAL', nombre: 'Suspensión Temporal', min_imagenes: 0 },
   { clave: 'REANUDACION', nombre: 'Reanudación de Obra', min_imagenes: 0 },
-  { clave: 'AUTORIZACION_ADICIONAL', nombre: 'Autorización de Volumen Adicional', min_imagenes: 5 },
+  { clave: 'AUTORIZACION_ADICIONALES', nombre: 'Autorización de Volúmenes Adicionales', min_imagenes: 0 },
   { clave: 'CIERRE', nombre: 'Nota de Cierre de Bitácora', min_imagenes: 0 },
 ];
 
@@ -52,20 +78,40 @@ const BitacoraNotaModalInner: React.FC<Omit<BitacoraNotaModalProps, 'open'>> = (
   onClose,
   onSaved,
 }) => {
+  const { user } = useAuth();
   const { notifySuccess, notifyError } = useToast();
   const isEditing = editingNota !== null;
 
-  const availableTypes =
-    tiposNota.length > 0
-      ? tiposNota.map((t) => ({
-          clave: t.clave,
-          nombre: t.nombre,
-          min_imagenes: t.min_imagenes,
-        }))
-      : [...FALLBACK_TIPOS];
+  const availableTypes = useMemo(() => {
+    const base =
+      tiposNota.length > 0
+        ? tiposNota.map((t) => ({
+            clave: t.clave,
+            nombre: t.nombre,
+            min_imagenes: t.min_imagenes,
+          }))
+        : [...FALLBACK_TIPOS];
+
+    if (isEditing || !user) return base;
+
+    if (user.rol === 'SUPERVISOR') {
+      const filtered = base.filter(
+        (t) => !SUPERVISOR_EXCLUDED_NOTE_CLAVES.has(t.clave.trim().toUpperCase())
+      );
+      return filtered.length > 0 ? filtered : base;
+    }
+
+    const roleSet = ROLE_ALLOWED_NOTE_CLAVES[user.rol];
+    if (roleSet) {
+      const filtered = base.filter((t) => roleSet.has(t.clave.trim().toUpperCase()));
+      return filtered.length > 0 ? filtered : base;
+    }
+
+    return base;
+  }, [tiposNota, isEditing, user]);
 
   const [claveTipoNota, setClaveTipoNota] = useState(
-    editingNota?.clave_tipo_nota ?? availableTypes[0]?.clave ?? 'ORDINARIA'
+    editingNota?.clave_tipo_nota ?? availableTypes[0]?.clave ?? 'SEGUIMIENTO'
   );
   const [asunto, setAsunto] = useState(editingNota?.asunto ?? '');
   const [descripcion, setDescripcion] = useState(editingNota?.descripcion ?? '');
@@ -77,13 +123,9 @@ const BitacoraNotaModalInner: React.FC<Omit<BitacoraNotaModalProps, 'open'>> = (
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const selectedTypeMeta = availableTypes.find((t) => t.clave === claveTipoNota);
   const isAvisoTerminacion = claveTipoNota.toUpperCase().includes('TERMINACION');
   const isAdicional = claveTipoNota.toUpperCase().includes('ADICIONAL');
-  const minFotosRequeridas = resolveMinFotosNota(
-    claveTipoNota,
-    selectedTypeMeta?.min_imagenes
-  );
+  const minFotosRequeridas = resolveMinFotosNota(claveTipoNota);
   const existingFotosCount = isEditing ? editingNota.evidencias.length : 0;
   const totalFotosCount = existingFotosCount + files.length;
 
@@ -314,19 +356,19 @@ const BitacoraNotaModalInner: React.FC<Omit<BitacoraNotaModalProps, 'open'>> = (
           )}
         </div>
 
-        {/* Evidencias físicas (5 fotos mínimas en notas operativas, 6 en AVISO_TERMINACION) */}
+        {/* Evidencias físicas (6 fotos mínimas solo en AVISO_TERMINACION) */}
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="text-[11px] font-medium text-fg-soft inline-flex items-center gap-1.5">
               <Camera className="w-3.5 h-3.5 text-accent" />
               <span>
                 Evidencias adjuntas{' '}
-                {minFotosRequeridas > 0
+                {isAvisoTerminacion
                   ? `(mín. ${minFotosRequeridas} fotos)`
-                  : '(opcional · sin mínimo requerido)'}
+                  : '(opcional)'}
               </span>
             </label>
-            {minFotosRequeridas > 0 && (
+            {isAvisoTerminacion && (
               <span
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                   totalFotosCount >= minFotosRequeridas
@@ -350,15 +392,13 @@ const BitacoraNotaModalInner: React.FC<Omit<BitacoraNotaModalProps, 'open'>> = (
             }}
             maxFiles={6}
             minFiles={Math.max(0, minFotosRequeridas - existingFotosCount)}
-            imagesOnly={minFotosRequeridas > 0}
+            imagesOnly={isAvisoTerminacion}
             accept=".jpg,.jpeg,.png,.pdf"
             disabled={isSubmitting}
             helperText={
               isAvisoTerminacion
-                ? 'Aviso de Terminación: adjunta al menos 6 fotografías JPG o PNG (máx. 10 MB c/u)'
-                : minFotosRequeridas > 0
-                ? `Nota operativa: adjunta al menos ${minFotosRequeridas} fotografías JPG o PNG (máx. 10 MB c/u · hasta 6)`
-                : 'JPG, PNG o PDF · Máx. 10 MB c/u · Hasta 6 archivos por carga (opcional)'
+                ? 'Aviso de Terminación: adjunta al menos 6 fotografías JPG o PNG (máx. 25 MB c/u)'
+                : 'JPG, PNG o PDF · Máx. 25 MB c/u · Hasta 6 archivos por carga (opcional)'
             }
           />
           {fieldErrors.files && (

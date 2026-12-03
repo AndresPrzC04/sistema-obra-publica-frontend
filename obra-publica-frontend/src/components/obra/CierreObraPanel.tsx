@@ -54,7 +54,7 @@ export const CierreObraPanel: React.FC = () => {
       setConfirmOpen(false);
       notifySuccess(
         'Emitir Acta de Recepción Física y Finiquito',
-        `Obra #${resumen.id_obra} cerrada correctamente (${resumen.estado_obra}).`
+        `${resumen.nombre_obra} cerrada correctamente (${resumen.estado_obra}).`
       );
     } catch (err) {
       const msg =
@@ -73,10 +73,11 @@ export const CierreObraPanel: React.FC = () => {
           <FileCheck2 className="w-4 h-4 text-accent shrink-0" />
           <div>
             <h2 className="text-sm font-semibold text-fg">
-              Acta de Recepción Física y Finiquito de Obra (RF-RES-05)
+              Acta de Recepción Física y Finiquito de Obra
             </h2>
             <p className="text-[11px] text-fg-muted">
-              Consolida el cierre financiero contractual en POST /obras-contratos/obras/{validIdObra ? idObraNum : '—'}/finiquito con firma SAT del Residente.
+              Consolida el cierre financiero contractual de la obra con firma electrónica SAT del
+              Residente de Obra.
             </p>
           </div>
         </div>
@@ -153,7 +154,7 @@ export const CierreObraPanel: React.FC = () => {
           <div className="p-3.5 rounded-lg bg-canvas border border-line space-y-1.5 text-[11px] text-fg-soft">
             <p className="font-semibold text-fg inline-flex items-center gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 text-warn-fg" />
-              <span>Requisitos validados en servidor antes del cierre (RN-RES-05.1):</span>
+              <span>Requisitos validados antes del cierre:</span>
             </p>
             <ul className="list-disc pl-5 space-y-0.5 text-fg-muted">
               <li>Aviso de Terminación registrado en bitácora con 6 fotografías firmadas.</li>
@@ -200,9 +201,9 @@ export const CierreObraPanel: React.FC = () => {
       <SatFirmaModal
         open={confirmOpen}
         title="Firmar Acta de Recepción Física y Finiquito"
-        description="Esta acción es irreversible: consolidará el cierre financiero del contrato y cambiará el estado de la obra a FINIQUITADA (RN-RES-05.2)."
+        description="Esta acción es irreversible: consolidará el cierre financiero del contrato y cambiará el estado de la obra a FINIQUITADA."
         summaryItems={[
-          { label: 'Obra', value: `#${selectedObra.id} · ${selectedObra.nombre}` },
+          { label: 'Obra', value: selectedObra.nombre },
           {
             label: 'Contrato',
             value: selectedContrato?.numero_contrato ?? selectedObra.contrato,

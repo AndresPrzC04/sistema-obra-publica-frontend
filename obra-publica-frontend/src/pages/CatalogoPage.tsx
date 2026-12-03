@@ -14,6 +14,7 @@ import {
   Download,
   Loader2,
   RefreshCw,
+  FolderOpen,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useObra } from '../context/ObraContext';
@@ -51,10 +52,32 @@ function blockNegativeKey(e: React.KeyboardEvent<HTMLInputElement>) {
   }
 }
 
-export const CatalogoPage: React.FC = () => {
+function triggerBlobDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function getFileDisplayName(ruta?: string | null, fallback = 'dictamen_apu.pdf'): string {
+  if (!ruta) return fallback;
+  const parts = ruta.split(/[\\/]/);
+  return parts[parts.length - 1] || fallback;
+}
+
+interface CatalogoPageProps {
+  onNavigateSection?: (section: string) => void;
+}
+
+export const CatalogoPage: React.FC<CatalogoPageProps> = ({ onNavigateSection }) => {
   const { user } = useAuth();
   const { selectedObra, hasSelectedObra, selectedObraMontoContrato } = useObra();
   const { notifySuccess, notifyError } = useToast();
+  const [downloadingApuId, setDownloadingApuId] = useState<number | null>(null);
 
   const idObraNum = useMemo(() => {
     const id = selectedObra.idObra ?? Number(selectedObra.id);
@@ -68,7 +91,7 @@ export const CatalogoPage: React.FC = () => {
 
   const canManageBaseConcept = !isDirectivo && (isSuperintendente || isAdmin);
   const canImportObraExcel = !isDirectivo && (isSuperintendente || isAdmin);
-  const canImportMaestroExcel = !isDirectivo && (isAdmin || isResidente);
+  const canImportMaestroExcel = !isDirectivo && isAdmin;
   const canInjectExtraordinario = !isDirectivo && isResidente;
 
   const [conceptos, setConceptos] = useState<BackendConceptoObra[]>([]);
@@ -385,7 +408,7 @@ export const CatalogoPage: React.FC = () => {
           fecha_inicio_programada: ordForm.fecha_inicio_programada || null,
           fecha_fin_programada: ordForm.fecha_fin_programada || null,
         });
-        const msg = `Concepto ${claveNorm} actualizado correctamente en FastAPI.`;
+        const msg = `Concepto ${claveNorm} actualizado correctamente.`;
         setSuccessMsg(msg);
         notifySuccess(opName, msg);
       } else {
@@ -454,7 +477,7 @@ export const CatalogoPage: React.FC = () => {
         'La fecha fin no puede ser anterior a la fecha inicio programada.';
     }
     if (apuFiles.length === 0 || !apuFiles[0].name.toLowerCase().endsWith('.pdf')) {
-      errs.apu = 'Evidencia requerida (RN-RES-04.1): adjunta el dictamen técnico APU en PDF.';
+      errs.apu = 'Evidencia requerida: adjunta el dictamen técnico APU en PDF.';
     }
     setExtFieldErrors(errs);
     if (Object.keys(errs).length > 0) return;
@@ -507,7 +530,7 @@ export const CatalogoPage: React.FC = () => {
         fecha_inicio_programada: '',
         fecha_fin_programada: '',
       });
-      const msg = `Concepto extraordinario ${created.clave_concepto} inyectado con dictamen PDF y firma SAT (RF-RES-04).`;
+      const msg = `Concepto extraordinario ${created.clave_concepto} inyectado con dictamen PDF y firma SAT.`;
       setSuccessMsg(msg);
       notifySuccess(opName, msg);
       await loadCatalogoData();
@@ -579,6 +602,35 @@ export const CatalogoPage: React.FC = () => {
     }
   };
 
+  const handleDownloadDictamenApu = async (concepto: BackendConceptoObra) => {
+    if (!idObraNum) return;
+    setDownloadingApuId(concepto.id_obra_concepto);
+    try {
+      const { blob, fileName } = await obrasService.downloadDocumentoObra(
+        idObraNum,
+        'DICTAMEN_APU',
+        concepto.id_obra_concepto
+      );
+      const resolvedName =
+        fileName ||
+        getFileDisplayName(
+          concepto.dictamen_apu_url,
+          `dictamen_apu_${concepto.clave_concepto}.pdf`
+        );
+      triggerBlobDownload(blob, resolvedName);
+      notifySuccess('Descargar dictamen APU', `Archivo "${resolvedName}" descargado.`);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo descargar el dictamen APU desde el servidor.';
+      setErrorMsg(msg);
+      notifyError('Descargar dictamen APU', msg);
+    } finally {
+      setDownloadingApuId(null);
+    }
+  };
+
   const showActionColumn = canManageBaseConcept;
 
   return (
@@ -588,7 +640,7 @@ export const CatalogoPage: React.FC = () => {
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
             {hasSelectedObra
-              ? `Obra #${selectedObra.id} · Contrato ${selectedObra.contrato} · Presupuesto y fechas programadas`
+              ? `${selectedObra.nombre} · Contrato ${selectedObra.contrato} · Presupuesto y fechas programadas`
               : 'Catálogo de conceptos y catálogo maestro'}
           </p>
           <h1 className="text-2xl font-normal text-fg tracking-tight mt-0.5">
@@ -829,7 +881,7 @@ export const CatalogoPage: React.FC = () => {
         {loading ? (
           <div className="p-10 flex flex-col items-center justify-center gap-2 text-xs text-fg-muted">
             <Loader2 className="w-5 h-5 animate-spin text-accent" />
-            <span>Cargando catálogo de conceptos desde FastAPI...</span>
+            <span>Cargando catálogo de conceptos...</span>
           </div>
         ) : !idObraNum ? (
           <div className="p-10 text-center text-xs text-fg-muted">
@@ -904,10 +956,38 @@ export const CatalogoPage: React.FC = () => {
                                 {isExt ? 'EXTRAORDINARIO' : 'ORDINARIO'}
                               </span>
                             </div>
-                            <p className="text-[10px] text-fg-muted mt-0.5">
-                              Subpartida: {c.subpartida}
-                              {c.dictamen_apu_url ? ` · APU: ${c.dictamen_apu_url}` : ''}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-2 text-[10px] text-fg-muted mt-0.5">
+                              <span>Subpartida: {c.subpartida}</span>
+                              {c.dictamen_apu_url && (
+                                <span className="inline-flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={downloadingApuId === c.id_obra_concepto}
+                                    onClick={() => void handleDownloadDictamenApu(c)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-line-strong bg-canvas hover:border-brand text-accent font-semibold cursor-pointer disabled:opacity-50"
+                                  >
+                                    {downloadingApuId === c.id_obra_concepto ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Download className="w-3 h-3" />
+                                    )}
+                                    <span className="truncate max-w-44">
+                                      APU: {getFileDisplayName(c.dictamen_apu_url)}
+                                    </span>
+                                  </button>
+                                  {onNavigateSection && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onNavigateSection('cierre')}
+                                      className="inline-flex items-center gap-1 text-fg-muted hover:text-accent hover:underline cursor-pointer"
+                                    >
+                                      <FolderOpen className="w-3 h-3" />
+                                      <span>Ver en Documentos</span>
+                                    </button>
+                                  )}
+                                </span>
+                              )}
+                            </div>
                           </td>
 
                           <td className="py-3 px-2 whitespace-nowrap align-top">
@@ -986,7 +1066,7 @@ export const CatalogoPage: React.FC = () => {
                 </h3>
                 <p className="text-[11px] text-fg-muted mt-0.5">
                   {editingConcept
-                    ? 'Actualiza fechas programadas, cantidad o precio unitario previos al congelamiento (PATCH /conceptos/{id}).'
+                    ? 'Actualiza fechas programadas, cantidad o precio unitario previos al congelamiento de línea base.'
                     : 'Vincula un concepto desde el Catálogo Maestro institucional o captura uno nuevo.'}
                 </p>
               </div>
@@ -1004,7 +1084,7 @@ export const CatalogoPage: React.FC = () => {
               <div className="p-3 rounded-lg bg-info-bg/40 border border-brand/30 space-y-1.5">
                 <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-accent">
                   <BookMarked className="w-3.5 h-3.5" />
-                  <span>Seleccionar desde Catálogo Maestro (GET /catalogo-maestro)</span>
+                  <span>Seleccionar desde Catálogo Maestro institucional</span>
                 </label>
                 <select
                   value={selectedMaestroId}
@@ -1235,7 +1315,7 @@ export const CatalogoPage: React.FC = () => {
                     Importar Catálogo desde Excel (.xlsx)
                   </h3>
                   <p className="text-[11px] text-fg-muted mt-0.5">
-                    Envía el libro Excel al backend FastAPI vía multipart/form-data.
+                    Carga un libro Excel (.xlsx) para registrar partidas y conceptos de forma masiva.
                   </p>
                 </div>
               </div>
@@ -1263,13 +1343,11 @@ export const CatalogoPage: React.FC = () => {
                 >
                   {canImportObraExcel && (
                     <option value="obra">
-                      Catálogo de Obra #{idObraNum ?? '—'} (POST /obras/&#123;id&#125;/conceptos/importar-excel)
+                      Catálogo de la obra activa ({selectedObra.nombre || 'Obra seleccionada'})
                     </option>
                   )}
                   {canImportMaestroExcel && (
-                    <option value="maestro">
-                      Catálogo Maestro Global (POST /catalogo-maestro/importar-excel)
-                    </option>
+                    <option value="maestro">Catálogo Maestro Institucional</option>
                   )}
                 </select>
               </div>
@@ -1384,11 +1462,11 @@ export const CatalogoPage: React.FC = () => {
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-fg">
-                  Inyectar Concepto Extraordinario (RF-RES-04)
+                  Inyectar Concepto Extraordinario
                 </h3>
                 <p className="text-[11px] text-fg-muted mt-0.5">
-                  Envía dictamen técnico APU en PDF y credenciales SAT del Residente a
-                  POST /obras-contratos/conceptos/extraordinarios/upload.
+                  Adjunta el dictamen técnico APU en PDF y valida con la firma electrónica SAT del
+                  Residente de Obra.
                 </p>
               </div>
               <button
@@ -1557,7 +1635,7 @@ export const CatalogoPage: React.FC = () => {
                 }}
                 maxFiles={1}
                 accept=".pdf"
-                helperText="Adjunta el dictamen técnico y APU autorizado (PDF, máx. 10 MB) *"
+                helperText="Adjunta el dictamen técnico y APU autorizado (PDF, máx. 25 MB) *"
               />
               {extFieldErrors.apu && (
                 <p className="text-[11px] text-danger-fg mt-1">{extFieldErrors.apu}</p>
@@ -1588,9 +1666,9 @@ export const CatalogoPage: React.FC = () => {
       <SatFirmaModal
         open={confirmExtSign}
         title="Firmar inyección de concepto extraordinario"
-        description={`Autoriza con tus credenciales SAT la incorporación del concepto extraordinario ${extForm.clave_concepto.toUpperCase()} con dictamen APU adjunto (RF-RES-04).`}
+        description={`Autoriza con tus credenciales SAT la incorporación del concepto extraordinario ${extForm.clave_concepto.toUpperCase()} con dictamen APU adjunto.`}
         summaryItems={[
-          { label: 'Obra', value: `#${selectedObra.id} · ${selectedObra.nombre}` },
+          { label: 'Obra', value: selectedObra.nombre },
           { label: 'Clave concepto', value: extForm.clave_concepto.trim().toUpperCase() || '—' },
           {
             label: 'Importe estimado',

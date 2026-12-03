@@ -185,8 +185,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
       return {
         id: `api-${alerta.tipo}-${alerta.id_obra}-${alerta.referencia_id ?? idx}`,
         urgente: alerta.severidad === 'ROJA',
-        titulo: `${mapped.titulo} · Obra #${alerta.id_obra}`,
-        detalle: `${alerta.nombre_obra}: ${alerta.mensaje}`,
+        titulo: `${mapped.titulo} · ${alerta.nombre_obra}`,
+        detalle: alerta.mensaje,
         seccionDestino: mapped.seccionDestino,
         categoria: mapped.categoria,
         fecha: alerta.severidad === 'ROJA' ? 'Severidad ROJA' : 'Severidad AMARILLA',
@@ -198,7 +198,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         id: `bit-firmas-${user?.rol ?? 'op'}-${selectedObra.id}`,
         urgente: true,
         titulo: `${pendingBitacoraCount} nota(s) de Bitácora por firmar`,
-        detalle: `Tienes firmas electrónicas pendientes como ${user?.rol} en Obra #${selectedObra.id} (Multifirma 3/3).`,
+        detalle: `Tienes firmas electrónicas pendientes como ${user?.rol} en ${selectedObra.nombre} (Multifirma 3/3).`,
         seccionDestino: 'bitacora',
         categoria: 'bitacora',
         fecha: 'Pendiente',
@@ -224,6 +224,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
     pendingBitacoraCount,
     user?.rol,
     selectedObra.id,
+    selectedObra.nombre,
     missingPolizasTypes,
     dismissedAlerts,
   ]);
@@ -484,7 +485,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="font-semibold text-fg-soft truncate">
                   {selectedObra.id
-                    ? `${selectedObra.id} · ${selectedObra.nombre}`
+                    ? selectedObra.nombre
                     : 'Portafolio de Obras'}
                 </span>
                 {selectedObra.id && (

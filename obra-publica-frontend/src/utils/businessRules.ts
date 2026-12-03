@@ -1,18 +1,18 @@
 import type { ObraStatus, UserRole, UserSession } from '../types/obra.types';
 
 export const BUSINESS_CONSTANTS = {
-  SESSION_TIMEOUT_MS: 20 * 60 * 1000, // 20 minutos de inactividad (RNF-SEG-05)
-  MAX_FILE_SIZE_BYTES: 10 * 1024 * 1024, // 10 MB por archivo (RNF-REN-01)
-  MAX_TOTAL_BATCH_SIZE_BYTES: 60 * 1024 * 1024, // 60 MB en carga multiple (RNF-REN-01)
-  MAX_BATCH_FILES: 6, // Hasta 6 documentos/evidencias simultáneas (RNF-REN-01 / RN-SUPT-05.2)
+  SESSION_TIMEOUT_MS: 20 * 60 * 1000, // 20 minutos de inactividad
+  MAX_FILE_SIZE_BYTES: 25 * 1024 * 1024, // 25 MB por archivo
+  MAX_TOTAL_BATCH_SIZE_BYTES: 150 * 1024 * 1024, // 150 MB en carga multiple (6 x 25 MB)
+  MAX_BATCH_FILES: 6, // Hasta 6 documentos/evidencias simultáneas
   ALLOWED_EXTENSIONS: ['.pdf', '.jpg', '.jpeg', '.png', '.xml', '.xlsx'],
   BLOCKED_EXTENSIONS: ['.exe', '.js', '.bat', '.sh', '.cmd', '.ps1', '.php', '.py', '.dll', '.msi'],
-  MIN_FOTOS_TERMINACION: 6, // RN-SUPT-05.2
-  MIN_PASSWORD_LENGTH: 8, // RNF-SEG-01
-  MIN_FIRMA_LENGTH: 6, // RNF-SEG-01
-  PLAZO_REVISION_ESTIMACION_DIAS: 15, // RF-SUP-06
-  ALERTA_PREVENTIVA_DIA_INICIO: 10, // RN-SUP-06.2 (dias 10 a 14)
-  AUTOSAVE_INTERVAL_MS: 30 * 1000, // Autoguardado cada 30 segundos (RNF-REN-02)
+  MIN_FOTOS_TERMINACION: 6,
+  MIN_PASSWORD_LENGTH: 8,
+  MIN_FIRMA_LENGTH: 6,
+  PLAZO_REVISION_ESTIMACION_DIAS: 15,
+  ALERTA_PREVENTIVA_DIA_INICIO: 10,
+  AUTOSAVE_INTERVAL_MS: 30 * 1000,
 };
 
 export interface ValidationResult {
@@ -59,7 +59,7 @@ export function validarArchivoExcel(file: File): ValidationResult {
   if (file.size > BUSINESS_CONSTANTS.MAX_FILE_SIZE_BYTES) {
     return {
       valido: false,
-      error: 'El archivo supera el límite máximo permitido de 10 MB.',
+      error: 'El archivo supera el límite máximo permitido de 25 MB.',
     };
   }
 
@@ -86,7 +86,7 @@ export function validarArchivo(file: File): { valido: boolean; error?: string } 
   if (file.size > BUSINESS_CONSTANTS.MAX_FILE_SIZE_BYTES) {
     return {
       valido: false,
-      error: 'El archivo supera el límite máximo permitido de 10 MB.',
+      error: 'El archivo supera el límite máximo permitido de 25 MB.',
     };
   }
 
@@ -139,7 +139,7 @@ export function validarLoteArchivos(
   if (totalBytes > BUSINESS_CONSTANTS.MAX_TOTAL_BATCH_SIZE_BYTES) {
     return {
       valido: false,
-      error: `El tamaño total de los archivos supera el límite máximo permitido de 60 MB.`,
+      error: `El tamaño total de los archivos supera el límite máximo permitido de 150 MB.`,
     };
   }
   return { valido: true };

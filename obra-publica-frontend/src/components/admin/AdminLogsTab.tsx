@@ -98,7 +98,7 @@ export const AdminLogsTab: React.FC = () => {
     for (const o of obras) {
       const num = o.idObra ?? Number(o.id);
       if (Number.isInteger(num) && num > 0) {
-        map[num] = `#${num} · ${o.nombre}`;
+        map[num] = o.nombre;
       }
     }
     return map;
@@ -110,10 +110,10 @@ export const AdminLogsTab: React.FC = () => {
       return {
         id: log.id_log,
         timestampUtc: formatUtcTimestamp(log.fecha_inicio),
-        usuario: u ? u.nombre_completo : `Usuario #${log.id_usuario}`,
+        usuario: u ? u.nombre_completo : 'Usuario del sistema',
         rol: u?.rol?.nombre?.toUpperCase() ?? 'SISTEMA',
-        obra: log.id_obra ? (obrasById[log.id_obra] ?? `Obra #${log.id_obra}`) : 'GLOBAL',
-        accion: log.accion_nombre || `ACCIÓN #${log.id_accion}`,
+        obra: log.id_obra ? (obrasById[log.id_obra] ?? 'Obra registrada') : 'GLOBAL',
+        accion: log.accion_nombre || 'Acción registrada',
         ipOrigen: log.ip_origen ?? '—',
       };
     });
@@ -160,7 +160,7 @@ export const AdminLogsTab: React.FC = () => {
           </button>
           <span className="inline-flex items-center gap-1.5 text-[11px] text-fg-muted">
             <ShieldAlert className="w-3.5 h-3.5 text-accent" />
-            Registros inmutables (retención ≥ 5 años · RNF-SEG-03)
+            Registros inmutables de auditoría (retención mínima de 5 años)
           </span>
         </div>
       </div>
@@ -199,7 +199,7 @@ export const AdminLogsTab: React.FC = () => {
             <table className="w-full text-left border-collapse min-w-180 text-xs">
               <thead>
                 <tr className="bg-canvas text-[10px] font-semibold uppercase text-fg-muted border-b border-line">
-                  <th className="py-3 px-4">ID / Marca UTC</th>
+                  <th className="py-3 px-4">Fecha y hora (UTC)</th>
                   <th className="py-3 px-3">Usuario / Rol</th>
                   <th className="py-3 px-3">Obra</th>
                   <th className="py-3 px-3">Acción</th>
@@ -210,7 +210,6 @@ export const AdminLogsTab: React.FC = () => {
                 {filtered.map((log) => (
                   <tr key={log.id}>
                     <td className="py-3 px-4 font-mono text-[11px] text-fg-muted whitespace-nowrap">
-                      <span className="text-accent font-semibold mr-1.5">#{log.id}</span>
                       {log.timestampUtc}
                     </td>
                     <td className="py-3 px-3">

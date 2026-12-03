@@ -152,6 +152,8 @@ export interface BackendEstimacionCreate {
 }
 
 export interface BackendEstimacionUpdate {
+  periodo_inicio?: string;
+  periodo_fin?: string;
   monto_bruto?: number;
   monto_amortizacion?: number;
   retencion_atraso?: number;

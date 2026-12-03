@@ -252,6 +252,9 @@ export const AdminVinculacionTab: React.FC = () => {
     }
 
     const todayIso = new Date().toISOString().slice(0, 10);
+    const obraSeleccionada = obras.find((o) => Number(o.idObra ?? o.id) === idObraNum);
+    const nombreObraLabel = obraSeleccionada?.nombre ?? 'la obra seleccionada';
+
     setActionLoading(true);
     try {
       if (currentSlotAssignee) {
@@ -266,8 +269,8 @@ export const AdminVinculacionTab: React.FC = () => {
           fecha_relevo: todayIso,
         });
         const entrante = usuariosById[idUsuarioNum];
-        const msg = `Relevo operativo ejecutado en Obra #${idObraNum} (${rolSlot}): ${currentSlotAssignee.nombre} → ${
-          entrante?.nombre_completo ?? `Usuario #${idUsuarioNum}`
+        const msg = `Relevo operativo ejecutado en "${nombreObraLabel}" (${rolSlot}): ${currentSlotAssignee.nombre} → ${
+          entrante?.nombre_completo ?? 'Usuario seleccionado'
         }.`;
         setMensaje(msg);
         notifySuccess('Ejecutar relevo operativo', msg);
@@ -278,8 +281,8 @@ export const AdminVinculacionTab: React.FC = () => {
           fecha_inicio_asignacion: todayIso,
         });
         const asignado = usuariosById[idUsuarioNum];
-        const msg = `Asignación registrada en Obra #${idObraNum} para ${rolSlot}: ${
-          asignado?.nombre_completo ?? `Usuario #${idUsuarioNum}`
+        const msg = `Asignación registrada en "${nombreObraLabel}" para ${rolSlot}: ${
+          asignado?.nombre_completo ?? 'Usuario seleccionado'
         }.`;
         setMensaje(msg);
         notifySuccess('Asignar personal a obra', msg);
@@ -318,7 +321,8 @@ export const AdminVinculacionTab: React.FC = () => {
     setActionLoading(true);
     try {
       await adminService.desvincularAsignacion(assignee.idAsignacion);
-      const msg = `${assignee.nombre} (${slot}) desvinculado de Obra #${obraId}. Si la obra estaba en ejecución puede pasar a alerta de vacante operativa.`;
+      const obraTarget = obras.find((o) => o.id === obraId);
+      const msg = `${assignee.nombre} (${slot}) desvinculado de "${obraTarget?.nombre ?? 'la obra seleccionada'}". Si la obra estaba en ejecución puede pasar a alerta de vacante operativa.`;
       setMensaje(msg);
       notifySuccess('Desvincular asignación', msg);
       const idObraNum = Number(obraId);
@@ -388,7 +392,7 @@ export const AdminVinculacionTab: React.FC = () => {
       setUbicacion('');
       setObraFieldErrors({});
       setShowNewObraModal(false);
-      const msg = `Obra nueva registrada correctamente (Obra #${creada.id} · ${creada.nombre}) con presupuesto de ${creada.montoLabel} MXN.`;
+      const msg = `Obra nueva registrada correctamente ("${creada.nombre}") con presupuesto de ${creada.montoLabel} MXN.`;
       setMensaje(msg);
       notifySuccess('Registrar nueva obra', msg);
     } catch (err) {
@@ -476,12 +480,12 @@ export const AdminVinculacionTab: React.FC = () => {
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-sm font-semibold text-fg">
-              Asignación y relevo de personal operativo (RF-ADM-03)
+              Asignación y relevo de personal operativo
             </h2>
             <p className="text-[11px] text-fg-muted mt-0.5">
               {currentSlotAssignee
-                ? `Puesto ocupado actualmente por ${currentSlotAssignee.nombre}: al guardar se ejecutará un relevo atómico (POST /relevos).`
-                : 'Puesto vacante: al guardar se registrará una nueva asignación activa (POST /asignaciones).'}
+                ? `Puesto ocupado actualmente por ${currentSlotAssignee.nombre}: al guardar se ejecutará el relevo operativo correspondiente.`
+                : 'Puesto vacante: al guardar se registrará una nueva asignación activa.'}
             </p>
           </div>
           <RefreshCw className={`w-4 h-4 text-accent ${loadingData ? 'animate-spin' : ''}`} />
@@ -501,7 +505,7 @@ export const AdminVinculacionTab: React.FC = () => {
               ) : (
                 obras.map((o) => (
                   <option key={o.id} value={o.id}>
-                    Obra #{o.id} · {o.nombre}
+                    {o.nombre}
                   </option>
                 ))
               )}
@@ -603,7 +607,6 @@ export const AdminVinculacionTab: React.FC = () => {
                 <div key={obra.id} className="p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <span className="font-semibold text-accent mr-2">Obra #{obra.id}</span>
                       <span className="font-semibold text-fg">{obra.nombre}</span>
                     </div>
                     <StatusBadge status={obra.estado} />

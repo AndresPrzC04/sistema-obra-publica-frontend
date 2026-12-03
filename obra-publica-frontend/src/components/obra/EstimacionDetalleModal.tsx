@@ -9,6 +9,7 @@ import {
   Banknote,
   History,
   CheckCircle2,
+  Download,
 } from 'lucide-react';
 import { StatusBadge, type BadgeVariant } from '../common/StatusBadge';
 import {
@@ -17,7 +18,8 @@ import {
   type BackendEstimacionDetalle,
   type BackendRevisionEstimacion,
 } from '../../services/estimaciones.service';
-import { exportarEstimacionExcel } from '../../utils/excelExport';
+import { obrasService } from '../../services/obras.service';
+import { exportarEstimacionExcel, triggerBlobDownload } from '../../utils/excelExport';
 
 interface EstimacionDetalleModalProps {
   idEstimacion: number | null;
@@ -42,6 +44,33 @@ const EstimacionDetalleModalInner: React.FC<{
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
+  const [downloadingCfdi, setDownloadingCfdi] = useState<'FACTURA_PDF' | 'FACTURA_XML' | null>(null);
+
+  const handleDownloadCfdi = async (categoria: 'FACTURA_PDF' | 'FACTURA_XML') => {
+    if (!detalle?.facturacion) return;
+    setDownloadingCfdi(categoria);
+    setErrorMsg(null);
+    try {
+      const ext = categoria === 'FACTURA_PDF' ? 'pdf' : 'xml';
+      const { blob, fileName } = await obrasService.downloadDocumentoObra(
+        detalle.id_obra,
+        categoria,
+        detalle.facturacion.id_factura
+      );
+      triggerBlobDownload(
+        blob,
+        fileName || `cfdi_estimacion_${detalle.numero_estimacion}.${ext}`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo descargar el comprobante fiscal desde el servidor.'
+      );
+    } finally {
+      setDownloadingCfdi(null);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -119,7 +148,7 @@ const EstimacionDetalleModalInner: React.FC<{
               {detalle && <StatusBadge status={estatusClave} />}
               {detalle && (
                 <span className="px-2 py-0.5 rounded bg-subtle text-[10px] font-mono text-fg-muted">
-                  ID #{detalle.id_estimacion} · v{detalle.version_subsanacion}
+                  Versión {detalle.version_subsanacion}
                 </span>
               )}
             </div>
@@ -178,7 +207,7 @@ const EstimacionDetalleModalInner: React.FC<{
         {loading ? (
           <div className="p-12 flex flex-col items-center justify-center gap-2 text-fg-muted">
             <Loader2 className="w-5 h-5 animate-spin text-accent" />
-            <span>Cargando carátula, conceptos y revisiones desde FastAPI...</span>
+            <span>Cargando carátula, conceptos y revisiones...</span>
           </div>
         ) : !detalle ? (
           <div className="p-8 text-center text-fg-muted">
@@ -389,9 +418,34 @@ const EstimacionDetalleModalInner: React.FC<{
                       <span className="text-fg-muted">Monto factura:</span>{' '}
                       <strong>{formatMXN(detalle.facturacion.monto_factura)}</strong>
                     </p>
-                    <p className="text-[10px] text-fg-muted truncate">
-                      PDF: {detalle.facturacion.ruta_pdf} · XML: {detalle.facturacion.ruta_xml}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={downloadingCfdi !== null}
+                        onClick={() => void handleDownloadCfdi('FACTURA_PDF')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-line-strong bg-surface hover:border-brand text-[10px] font-semibold text-accent cursor-pointer disabled:opacity-50"
+                      >
+                        {downloadingCfdi === 'FACTURA_PDF' ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Download className="w-3 h-3" />
+                        )}
+                        <span>Descargar PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={downloadingCfdi !== null}
+                        onClick={() => void handleDownloadCfdi('FACTURA_XML')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-line-strong bg-surface hover:border-brand text-[10px] font-semibold text-accent cursor-pointer disabled:opacity-50"
+                      >
+                        {downloadingCfdi === 'FACTURA_XML' ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Download className="w-3 h-3" />
+                        )}
+                        <span>Descargar XML</span>
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -399,7 +453,7 @@ const EstimacionDetalleModalInner: React.FC<{
                   <div className="p-3.5 rounded-xl bg-ok-bg/40 border border-ok-line space-y-1">
                     <p className="font-semibold text-ok-fg inline-flex items-center gap-1.5">
                       <Banknote className="w-3.5 h-3.5" />
-                      <span>Pago liquidado (RF-RES-06)</span>
+                      <span>Pago liquidado</span>
                     </p>
                     <p>
                       <span className="text-fg-muted">Referencia bancaria / folio:</span>{' '}

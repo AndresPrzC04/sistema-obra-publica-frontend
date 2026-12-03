@@ -652,7 +652,7 @@ export const DocumentosCierrePage: React.FC = () => {
       errs.tipo = 'Selecciona el tipo de documento previo.';
     }
     if (previoFiles.length === 0) {
-      errs.archivo = 'Adjunta un archivo PDF, JPG o PNG (máx. 10 MB).';
+      errs.archivo = 'Adjunta un archivo PDF, JPG o PNG (máx. 25 MB).';
     }
     setPrevioFieldErrors(errs);
     if (Object.keys(errs).length > 0) return;
@@ -773,7 +773,7 @@ export const DocumentosCierrePage: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
-            {selectedObra.id} · Contrato {selectedContrato?.numero_contrato ?? selectedObra.contrato} ·
+            {selectedObra.nombre} · Contrato {selectedContrato?.numero_contrato ?? selectedObra.contrato} ·
             Expediente contractual, fianzas y cierre
           </p>
           <div className="flex flex-wrap items-center gap-3 mt-1">
@@ -1340,14 +1340,14 @@ export const DocumentosCierrePage: React.FC = () => {
                 Expediente documental de la obra ({docs.length})
               </h2>
               <p className="text-[11px] text-fg-muted">
-                Consulta y descarga auditada (RF-ADM-07 · GET /obras-contratos/obras/{idObraNum ?? '—'}/documentos)
+                Consulta y descarga oficial del expediente documental de la obra
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
             {isDirectivo && (
-              <span className="text-[11px] text-fg-muted">Consulta en solo lectura (RF-DIR-03)</span>
+              <span className="text-[11px] text-fg-muted">Consulta en solo lectura</span>
             )}
             <button
               type="button"
@@ -1936,7 +1936,7 @@ export const DocumentosCierrePage: React.FC = () => {
               onChange={setPolizaFiles}
               maxFiles={1}
               accept=".pdf"
-              helperText="Opcional: adjunta el archivo PDF de la póliza (máx. 10 MB)"
+              helperText="Opcional: adjunta el archivo PDF de la póliza (máx. 25 MB)"
             />
 
             {polizaError && (
@@ -1988,7 +1988,7 @@ export const DocumentosCierrePage: React.FC = () => {
                     Subir documento previo al inicio de obra
                   </h3>
                   <p className="text-[11px] text-fg-muted">
-                    POST /obras-contratos/obras/{idObraNum ?? '—'}/documentos-previos/upload
+                    Adjunta un comprobante o documento referencial para el expediente de arranque.
                   </p>
                 </div>
               </div>
@@ -2040,7 +2040,7 @@ export const DocumentosCierrePage: React.FC = () => {
 
             <div>
               <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                Archivo físico (PDF, JPG o PNG · máx. 10 MB) *
+                Archivo físico (PDF, JPG o PNG · máx. 25 MB) *
               </label>
               <FileDropzone
                 files={previoFiles}
@@ -2051,7 +2051,7 @@ export const DocumentosCierrePage: React.FC = () => {
                 maxFiles={1}
                 accept=".pdf,.jpg,.jpeg,.png"
                 disabled={uploadingPrevio}
-                helperText="Formatos permitidos: .pdf, .jpg, .jpeg, .png · Máx. 10 MB"
+                helperText="Formatos permitidos: .pdf, .jpg, .jpeg, .png · Máx. 25 MB"
               />
               {previoFieldErrors.archivo && (
                 <p className="text-[11px] text-danger-fg mt-1">{previoFieldErrors.archivo}</p>

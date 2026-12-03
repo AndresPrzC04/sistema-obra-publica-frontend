@@ -64,13 +64,13 @@ const MainRouter: React.FC = () => {
           />
         );
       case 'catalogo':
-        return <CatalogoPage />;
+        return <CatalogoPage onNavigateSection={setSection} />;
       case 'programa':
         return <ProgramaPage />;
       case 'bitacora':
-        return <BitacoraPage />;
+        return <BitacoraPage onNavigateSection={setSection} />;
       case 'estimaciones':
-        return <EstimacionesPage />;
+        return <EstimacionesPage onNavigateSection={setSection} />;
       case 'cierre':
         return <DocumentosCierrePage />;
       case 'reportes':
