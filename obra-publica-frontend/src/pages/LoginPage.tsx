@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { HardHat, Lock, Mail, AlertCircle, Loader2 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../hooks/useAuth';
 import { SESSION_EXPIRED_MESSAGE } from '../services/api';
 import type { UserRole } from '../types/obra.types';
 

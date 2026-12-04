@@ -8,7 +8,6 @@ import {
   Plus,
   Pencil,
   Trash2,
-  X,
   ShieldAlert,
   Download,
   Loader2,
@@ -17,31 +16,29 @@ import {
   Upload,
   Clock,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { useObra } from '../context/ObraContext';
-import type {
-  AnticipoEjercicioFiscal,
-  PolizaFianza,
-  TipoPolizaFianza,
-} from '../types/obra.types';
+import { useAuth } from '../hooks/useAuth';
+import { useObra } from '../hooks/useObra';
+import { useToast } from '../hooks/useToast';
+import type { PolizaFianza, TipoPolizaFianza } from '../types/obra.types';
 import { StatusBadge } from '../components/common/StatusBadge';
-import { FileDropzone } from '../components/common/FileDropzone';
 import { CierreObraPanel } from '../components/obra/CierreObraPanel';
-import { useToast } from '../components/common/ToastProvider';
+import { ContratoFormModal } from '../components/obra/ContratoFormModal';
+import { PolizaFormModal } from '../components/obra/PolizaFormModal';
+import {
+  DocumentoPrevioModal,
+  type BloqueDocPrevioMeta,
+} from '../components/obra/DocumentoPrevioModal';
 import {
   obrasService,
   type BackendDocumentoObra,
   type BackendObraDocumentoPrevio,
   type BackendObraDocumentosPreviosRespuesta,
   type BackendTipoDocumentoPrevio,
-  type BloqueDocumentoPrevio,
 } from '../services/obras.service';
+import { triggerBlobDownload } from '../utils/excelExport';
+import { formatDateLocal, formatMXN } from '../utils/formatters';
 
-const BLOQUES_DOC_PREVIO: readonly {
-  key: BloqueDocumentoPrevio;
-  label: string;
-  desc: string;
-}[] = [
+const BLOQUES_DOC_PREVIO: readonly BloqueDocPrevioMeta[] = [
   {
     key: 'PLANEACION',
     label: 'Planeación',
@@ -81,35 +78,6 @@ const POLIZA_TYPES: readonly {
   },
 ];
 
-const formatMXN = (n: number) =>
-  new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency: 'MXN',
-    maximumFractionDigits: 2,
-  }).format(n);
-
-function triggerBlobDownload(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-}
-
-function formatDocDate(iso?: string | null): string {
-  if (!iso) return 'Sin fecha';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString('es-MX', {
-    year: 'numeric',
-    month: 'short',
-    day: '2-digit',
-  });
-}
-
 export const DocumentosCierrePage: React.FC = () => {
   const { user } = useAuth();
   const { notifySuccess, notifyError } = useToast();
@@ -134,10 +102,6 @@ export const DocumentosCierrePage: React.FC = () => {
   const [docsError, setDocsError] = useState<string | null>(null);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
-  const [savingContrato, setSavingContrato] = useState(false);
-  const [savingPoliza, setSavingPoliza] = useState(false);
-  const [contratoFieldErrors, setContratoFieldErrors] = useState<Record<string, string>>({});
-  const [polizaFieldErrors, setPolizaFieldErrors] = useState<Record<string, string>>({});
 
   // --- Repositorio Previo al Inicio de Obra (Checklist flexible) ---
   const [tiposDocPrevio, setTiposDocPrevio] = useState<BackendTipoDocumentoPrevio[]>([]);
@@ -149,14 +113,13 @@ export const DocumentosCierrePage: React.FC = () => {
   const [deletingPrevioId, setDeletingPrevioId] = useState<number | null>(null);
   const [downloadingPrevioId, setDownloadingPrevioId] = useState<number | null>(null);
 
-  // Modal Subir Documento Previo
+  // Modales dedicados
+  const [showContratoModal, setShowContratoModal] = useState(false);
+  const [showPolizaModal, setShowPolizaModal] = useState(false);
+  const [editingPoliza, setEditingPoliza] = useState<PolizaFianza | null>(null);
+  const [polizaPresetTipo, setPolizaPresetTipo] = useState<TipoPolizaFianza>('ANTICIPO');
   const [showPrevioModal, setShowPrevioModal] = useState(false);
-  const [previoTipoId, setPrevioTipoId] = useState('');
-  const [previoObservaciones, setPrevioObservaciones] = useState('');
-  const [previoFiles, setPrevioFiles] = useState<File[]>([]);
-  const [previoFieldErrors, setPrevioFieldErrors] = useState<Record<string, string>>({});
-  const [previoSubmitError, setPrevioSubmitError] = useState<string | null>(null);
-  const [uploadingPrevio, setUploadingPrevio] = useState(false);
+  const [previoInitialTipoId, setPrevioInitialTipoId] = useState('');
 
   const obraFiniquitada = selectedObra.estado === 'FINIQUITADA';
 
@@ -293,44 +256,6 @@ export const DocumentosCierrePage: React.FC = () => {
     };
   }, [idObraNum]);
 
-  // --- Modal Contrato (numero_contrato, monto_contrato, monto_anticipo, id_contratista, lugar_obra, fecha_contrato, adendum, anticipos_por_ejercicio) ---
-  const [showContratoModal, setShowContratoModal] = useState(false);
-  const [contratoForm, setContratoForm] = useState({
-    numero_contrato: '',
-    id_contratista: '',
-    lugar_obra: '',
-    monto_contrato: '',
-    fecha_contrato: '',
-    adendum: '',
-  });
-  const [anticiposDraft, setAnticiposDraft] = useState<
-    { id: string; anio: string; monto: string; porcentaje_amortizacion: string }[]
-  >([]);
-  const [contratoError, setContratoError] = useState<string | null>(null);
-
-  // --- Modal Póliza de Fianza (ANTICIPO, CUMPLIMIENTO, VICIOS_OCULTOS) ---
-  const [showPolizaModal, setShowPolizaModal] = useState(false);
-  const [editingPolizaId, setEditingPolizaId] = useState<string | null>(null);
-  const [polizaForm, setPolizaForm] = useState<{
-    tipo: TipoPolizaFianza;
-    numero_poliza: string;
-    afianzadora: string;
-    monto_asegurado: string;
-    fecha_emision: string;
-    fecha_vencimiento: string;
-    estatus: 'VIGENTE' | 'POR_VENCER' | 'VENCIDA';
-  }>({
-    tipo: 'ANTICIPO',
-    numero_poliza: '',
-    afianzadora: '',
-    monto_asegurado: '',
-    fecha_emision: '',
-    fecha_vencimiento: '',
-    estatus: 'VIGENTE',
-  });
-  const [polizaFiles, setPolizaFiles] = useState<File[]>([]);
-  const [polizaError, setPolizaError] = useState<string | null>(null);
-
   const isDirectivo = user?.rol === 'DIRECTIVO';
   const canManageLegal =
     (user?.rol === 'ADMINISTRADOR' || user?.rol === 'RESIDENTE') && !obraFiniquitada;
@@ -345,261 +270,25 @@ export const DocumentosCierrePage: React.FC = () => {
       : 0;
 
   const openContratoModal = () => {
-    setContratoError(null);
-    const defaultAnio = (selectedObra.fechaInicio ?? '2024-05-06').slice(0, 4);
-    const existingEjercicios = selectedContrato?.anticipos_por_ejercicio ?? [];
-    setContratoForm({
-      numero_contrato: selectedContrato?.numero_contrato ?? selectedObra.contrato ?? '',
-      id_contratista: selectedContrato?.id_contratista ?? contratistas[0]?.id ?? '',
-      lugar_obra: selectedObra.ubicacion ?? '',
-      monto_contrato: String(selectedContrato?.monto_contrato ?? selectedObraMontoContrato),
-      fecha_contrato:
-        selectedContrato?.fecha_contrato ??
-        selectedContrato?.fecha_firma ??
-        selectedObra.fechaInicio ??
-        '2024-05-02',
-      adendum: selectedContrato?.adendum ?? '',
-    });
-    setAnticiposDraft(
-      existingEjercicios.length > 0
-        ? existingEjercicios.map((row) => ({
-            id: row.id,
-            anio: String(row.anio),
-            monto: String(row.monto),
-            porcentaje_amortizacion: String(row.porcentaje_amortizacion),
-          }))
-        : [
-            {
-              id: `ant-${Date.now()}`,
-              anio: defaultAnio,
-              monto: String(
-                selectedContrato?.monto_anticipo ?? Math.round(selectedObraMontoContrato * 0.3)
-              ),
-              porcentaje_amortizacion: '10',
-            },
-          ]
-    );
     setShowContratoModal(true);
   };
 
-  const handleAddEjercicioRow = () => {
-    const maxAnio = anticiposDraft.reduce(
-      (max, r) => Math.max(max, Number(r.anio) || 2024),
-      2023
-    );
-    setAnticiposDraft((prev) => [
-      ...prev,
-      {
-        id: `ant-${Date.now()}-${prev.length}`,
-        anio: String(maxAnio + 1),
-        monto: '0',
-        porcentaje_amortizacion: '10',
-      },
-    ]);
-  };
-
-  const totalAnticipoDraft = anticiposDraft.reduce(
-    (sum, r) => sum + Math.max(0, Number(r.monto) || 0),
-    0
-  );
-
-  const handleSaveContrato = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setContratoError(null);
-
-    const numero = contratoForm.numero_contrato.trim();
-    const montoContrato = Number(contratoForm.monto_contrato);
-
-    const errs: Record<string, string> = {};
-    if (!numero) {
-      errs.numero_contrato = 'Captura el número de contrato.';
-    }
-    if (!contratoForm.id_contratista) {
-      errs.id_contratista = 'Selecciona la empresa contratista.';
-    }
-    if (!contratoForm.fecha_contrato) {
-      errs.fecha_contrato = 'Captura la fecha de contrato.';
-    }
-    if (!contratoForm.monto_contrato || Number.isNaN(montoContrato) || montoContrato <= 0) {
-      errs.monto_contrato = 'El monto del contrato debe ser mayor a $0 MXN.';
-    }
-    setContratoFieldErrors(errs);
-    if (Object.keys(errs).length > 0) return;
-
-    const parsedEjercicios: AnticipoEjercicioFiscal[] = [];
-    const seenYears = new Set<number>();
-    for (const row of anticiposDraft) {
-      const anio = Math.floor(Number(row.anio));
-      const monto = Number(row.monto);
-      const pct = Number(row.porcentaje_amortizacion);
-
-      if (Number.isNaN(anio) || anio < 2000 || anio > 2100) {
-        setContratoError('Verifica que cada ejercicio fiscal tenga un año válido (ej. 2024).');
-        return;
-      }
-      if (seenYears.has(anio)) {
-        setContratoError(`El ejercicio fiscal ${anio} está duplicado en la tabla de anticipos.`);
-        return;
-      }
-      if (Number.isNaN(monto) || monto < 0) {
-        setContratoError(`El monto de anticipo del año ${anio} no puede ser negativo.`);
-        return;
-      }
-      if (Number.isNaN(pct) || pct <= 0 || pct > 100) {
-        setContratoError(
-          `El % de amortización del año ${anio} debe estar entre 1% y 100% (default 10%).`
-        );
-        return;
-      }
-      seenYears.add(anio);
-      parsedEjercicios.push({
-        id: row.id,
-        anio,
-        monto,
-        porcentaje_amortizacion: pct,
-      });
-    }
-
-    const montoAnticipoTotal = parsedEjercicios.reduce((s, r) => s + r.monto, 0);
-    if (montoAnticipoTotal > montoContrato) {
-      setContratoError(
-        `La suma de anticipos por ejercicio (${formatMXN(
-          montoAnticipoTotal
-        )}) no puede superar el monto total del contrato (${formatMXN(montoContrato)}).`
-      );
-      return;
-    }
-
-    setSavingContrato(true);
-    try {
-      const saved = await saveContratoForSelectedObra(
-        {
-          numero_contrato: numero,
-          id_contratista: contratoForm.id_contratista,
-          monto_contrato: montoContrato,
-          monto_anticipo: montoAnticipoTotal,
-          fecha_contrato: contratoForm.fecha_contrato,
-          fecha_firma: contratoForm.fecha_contrato,
-          adendum: contratoForm.adendum.trim() || undefined,
-          anticipos_por_ejercicio: parsedEjercicios,
-        },
-        contratoForm.lugar_obra
-      );
-
-      setShowContratoModal(false);
-      const okMsg = `Contrato ${saved.numero_contrato} guardado correctamente (Monto: ${formatMXN(
-        saved.monto_contrato
-      )} · Anticipo total: ${formatMXN(saved.monto_anticipo)} en ${
-        saved.anticipos_por_ejercicio.length
-      } ejercicio(s)).`;
-      setFeedbackMsg(okMsg);
-      notifySuccess('Guardar contrato de obra', okMsg);
-      await loadDocumentos();
-    } catch (err) {
-      const errText =
-        err instanceof Error ? err.message : 'No se pudo guardar el contrato en el servidor.';
-      setContratoError(errText);
-      notifyError('Guardar contrato de obra', errText);
-    } finally {
-      setSavingContrato(false);
-    }
-  };
-
   const openNewPolizaModal = (presetTipo: TipoPolizaFianza = 'ANTICIPO') => {
-    setPolizaError(null);
-    setEditingPolizaId(null);
-    const suggestedMonto =
-      presetTipo === 'ANTICIPO'
-        ? selectedContrato?.monto_anticipo ?? Math.round(selectedObraMontoContrato * 0.3)
-        : Math.round((selectedContrato?.monto_contrato ?? selectedObraMontoContrato) * 0.1);
-
-    setPolizaForm({
-      tipo: presetTipo,
-      numero_poliza: '',
-      afianzadora: '',
-      monto_asegurado: String(suggestedMonto),
-      fecha_emision: selectedObra.fechaInicio ?? '2024-05-03',
-      fecha_vencimiento: selectedObra.fechaFinIso ?? '2025-05-03',
-      estatus: 'VIGENTE',
-    });
-    setPolizaFiles([]);
+    setEditingPoliza(null);
+    setPolizaPresetTipo(presetTipo);
     setShowPolizaModal(true);
   };
 
   const openEditPolizaModal = (pol: PolizaFianza) => {
-    setPolizaError(null);
-    setEditingPolizaId(pol.id);
-    setPolizaForm({
-      tipo: pol.tipo,
-      numero_poliza: pol.numero_poliza,
-      afianzadora: pol.afianzadora,
-      monto_asegurado: String(pol.monto_asegurado),
-      fecha_emision: pol.fecha_emision,
-      fecha_vencimiento: pol.fecha_vencimiento,
-      estatus: pol.estatus,
-    });
-    setPolizaFiles([]);
+    setEditingPoliza(pol);
+    setPolizaPresetTipo(pol.tipo);
     setShowPolizaModal(true);
   };
 
-  const handleSavePoliza = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPolizaError(null);
-
-    const monto = Number(polizaForm.monto_asegurado);
-    const errs: Record<string, string> = {};
-    if (!polizaForm.numero_poliza.trim()) {
-      errs.numero_poliza = 'Captura el número de póliza.';
-    }
-    if (!polizaForm.afianzadora.trim()) {
-      errs.afianzadora = 'Captura el nombre de la afianzadora.';
-    }
-    if (!polizaForm.monto_asegurado || Number.isNaN(monto) || monto <= 0) {
-      errs.monto_asegurado = 'El monto asegurado debe ser mayor a $0 MXN.';
-    }
-    if (!polizaForm.fecha_emision) {
-      errs.fecha_emision = 'Captura la fecha de emisión.';
-    }
-    if (!polizaForm.fecha_vencimiento) {
-      errs.fecha_vencimiento = 'Captura la fecha de vencimiento.';
-    } else if (polizaForm.fecha_emision && polizaForm.fecha_vencimiento < polizaForm.fecha_emision) {
-      errs.fecha_vencimiento = 'El vencimiento no puede ser anterior a la emisión.';
-    }
-    setPolizaFieldErrors(errs);
-    if (Object.keys(errs).length > 0) return;
-
-    const existing = editingPolizaId
-      ? selectedPolizas.find((p) => p.id === editingPolizaId)
-      : undefined;
-
-    setSavingPoliza(true);
-    try {
-      const saved = await savePolizaForSelectedObra({
-        id: editingPolizaId ?? undefined,
-        tipo: polizaForm.tipo,
-        numero_poliza: polizaForm.numero_poliza,
-        afianzadora: polizaForm.afianzadora,
-        monto_asegurado: monto,
-        fecha_emision: polizaForm.fecha_emision,
-        fecha_vencimiento: polizaForm.fecha_vencimiento,
-        estatus: polizaForm.estatus,
-        archivoNombre: polizaFiles[0]?.name ?? existing?.archivoNombre,
-      });
-
-      setShowPolizaModal(false);
-      const okMsg = `Póliza de Fianza (${saved.tipo}) ${saved.numero_poliza} guardada correctamente.`;
-      setFeedbackMsg(okMsg);
-      notifySuccess('Guardar póliza de fianza', okMsg);
-      await loadDocumentos();
-    } catch (err) {
-      const errText =
-        err instanceof Error ? err.message : 'No se pudo registrar la póliza en el servidor.';
-      setPolizaError(errText);
-      notifyError('Guardar póliza de fianza', errText);
-    } finally {
-      setSavingPoliza(false);
-    }
-  };
+  const suggestedPolizaMonto =
+    polizaPresetTipo === 'ANTICIPO'
+      ? selectedContrato?.monto_anticipo ?? Math.round(selectedObraMontoContrato * 0.3)
+      : Math.round((selectedContrato?.monto_contrato ?? selectedObraMontoContrato) * 0.1);
 
   const handleDownloadDocumento = async (doc: BackendDocumentoObra) => {
     if (!idObraNum) return;
@@ -628,64 +317,13 @@ export const DocumentosCierrePage: React.FC = () => {
 
   // --- Handlers Repositorio Previo al Inicio de Obra ---
   const openPrevioModal = (presetTipoId?: number) => {
-    setPrevioFieldErrors({});
-    setPrevioSubmitError(null);
-    setPrevioObservaciones('');
-    setPrevioFiles([]);
     const fallbackId =
       presetTipoId ??
       previosData?.resumen_checklist.detalle_checklist.find((i) => !i.cargado)?.id_tipo_doc ??
       tiposDocPrevio[0]?.id_tipo_doc ??
       previosData?.resumen_checklist.detalle_checklist[0]?.id_tipo_doc;
-    setPrevioTipoId(fallbackId ? String(fallbackId) : '');
+    setPrevioInitialTipoId(fallbackId ? String(fallbackId) : '');
     setShowPrevioModal(true);
-  };
-
-  const handleUploadDocumentoPrevio = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!idObraNum) return;
-    setPrevioSubmitError(null);
-
-    const errs: Record<string, string> = {};
-    const idTipoNum = Number(previoTipoId);
-    if (!previoTipoId || !Number.isInteger(idTipoNum) || idTipoNum <= 0) {
-      errs.tipo = 'Selecciona el tipo de documento previo.';
-    }
-    if (previoFiles.length === 0) {
-      errs.archivo = 'Adjunta un archivo PDF, JPG o PNG (máx. 25 MB).';
-    }
-    setPrevioFieldErrors(errs);
-    if (Object.keys(errs).length > 0) return;
-
-    setUploadingPrevio(true);
-    try {
-      const formData = new FormData();
-      formData.append('id_tipo_doc', String(idTipoNum));
-      if (previoObservaciones.trim()) {
-        formData.append('observaciones', previoObservaciones.trim());
-      }
-      formData.append('archivo', previoFiles[0]);
-
-      const uploaded = await obrasService.uploadDocumentoPrevio(idObraNum, formData);
-      setShowPrevioModal(false);
-      setPrevioFiles([]);
-      setPrevioObservaciones('');
-      setPrevioFieldErrors({});
-      notifySuccess(
-        'Subir documento previo',
-        `"${uploaded.nombre_original}" cargado en ${uploaded.nombre_tipo_doc}.`
-      );
-      await Promise.all([loadDocumentosPrevios(), loadDocumentos()]);
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'No se pudo cargar el documento previo en el servidor.';
-      setPrevioSubmitError(msg);
-      notifyError('Subir documento previo', msg);
-    } finally {
-      setUploadingPrevio(false);
-    }
   };
 
   const handleDownloadDocumentoPrevio = async (doc: BackendObraDocumentoPrevio) => {
@@ -1254,7 +892,7 @@ export const DocumentosCierrePage: React.FC = () => {
                                           {arch.nombre_original}
                                         </p>
                                         <p className="text-[10px] text-fg-muted">
-                                          {formatDocDate(arch.fecha_carga)} ·{' '}
+                                          {arch.fecha_carga ? formatDateLocal(arch.fecha_carga) : 'Sin fecha'} ·{' '}
                                           {arch.usuario_carga ?? 'Usuario'}
                                         </p>
                                         {arch.observaciones && (
@@ -1422,7 +1060,7 @@ export const DocumentosCierrePage: React.FC = () => {
                         <span className="text-[11px] text-fg-muted">{doc.tipo_documento}</span>
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap text-fg-muted">
-                        {formatDocDate(doc.fecha_carga)}
+                        {doc.fecha_carga ? formatDateLocal(doc.fecha_carga) : 'Sin fecha'}
                       </td>
                       <td className="py-3 px-3 text-fg-soft">
                         {doc.usuario_registro ?? 'Sistema'}
@@ -1452,657 +1090,57 @@ export const DocumentosCierrePage: React.FC = () => {
       </div>
 
       {/* Modal Alta / Edición de Contrato */}
-      {showContratoModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => setShowContratoModal(false)}
-        >
-          <form
-            onSubmit={handleSaveContrato}
-            onClick={(e) => e.stopPropagation()}
-            className="bg-surface border border-line rounded-xl max-w-xl w-full p-5 shadow-xl space-y-3.5 text-xs max-h-[92vh] overflow-y-auto"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <FileSignature className="w-4 h-4 text-accent" />
-                <h3 className="text-sm font-semibold text-fg">
-                  {selectedContrato ? 'Editar Contrato de Obra' : 'Alta de Contrato de Obra'}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowContratoModal(false)}
-                aria-label="Cerrar"
-                className="text-fg-muted hover:text-fg cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                  Número de contrato (numero_contrato) *
-                </label>
-                <input
-                  type="text"
-                  value={contratoForm.numero_contrato}
-                  onChange={(e) => {
-                    setContratoForm({ ...contratoForm, numero_contrato: e.target.value });
-                    setContratoFieldErrors((p) => ({ ...p, numero_contrato: '' }));
-                  }}
-                  placeholder="Ej. SOP-LP-024/2024"
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-                />
-                {contratoFieldErrors.numero_contrato && (
-                  <p className="text-[11px] text-danger-fg mt-1">
-                    {contratoFieldErrors.numero_contrato}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                  Fecha de contrato (fecha_contrato) *
-                </label>
-                <input
-                  type="date"
-                  value={contratoForm.fecha_contrato}
-                  onChange={(e) => {
-                    setContratoForm({ ...contratoForm, fecha_contrato: e.target.value });
-                    setContratoFieldErrors((p) => ({ ...p, fecha_contrato: '' }));
-                  }}
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-                />
-                {contratoFieldErrors.fecha_contrato && (
-                  <p className="text-[11px] text-danger-fg mt-1">
-                    {contratoFieldErrors.fecha_contrato}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                  Empresa Contratista (id_contratista) *
-                </label>
-                <select
-                  value={contratoForm.id_contratista}
-                  onChange={(e) => {
-                    setContratoForm({ ...contratoForm, id_contratista: e.target.value });
-                    setContratoFieldErrors((p) => ({ ...p, id_contratista: '' }));
-                  }}
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas cursor-pointer"
-                >
-                  {contratistas
-                    .filter((c) => c.activo || c.id === contratoForm.id_contratista)
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.razon_social} ({c.rfc})
-                      </option>
-                    ))}
-                </select>
-                {contratoFieldErrors.id_contratista && (
-                  <p className="text-[11px] text-danger-fg mt-1">
-                    {contratoFieldErrors.id_contratista}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                  Lugar de la obra (lugar_obra)
-                </label>
-                <input
-                  type="text"
-                  value={contratoForm.lugar_obra}
-                  onChange={(e) =>
-                    setContratoForm({ ...contratoForm, lugar_obra: e.target.value })
-                  }
-                  placeholder="Ej. San Pedro, Nuevo León"
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                  Monto del contrato MXN *
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  step="0.01"
-                  value={contratoForm.monto_contrato}
-                  onChange={(e) => {
-                    setContratoForm({ ...contratoForm, monto_contrato: e.target.value });
-                    setContratoFieldErrors((p) => ({ ...p, monto_contrato: '' }));
-                  }}
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-                />
-                {contratoFieldErrors.monto_contrato && (
-                  <p className="text-[11px] text-danger-fg mt-1">
-                    {contratoFieldErrors.monto_contrato}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                  Adendum (opcional)
-                </label>
-                <input
-                  type="text"
-                  value={contratoForm.adendum}
-                  onChange={(e) =>
-                    setContratoForm({ ...contratoForm, adendum: e.target.value })
-                  }
-                  placeholder="Ej. Convenio Modificatorio CM-01/2024"
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-                />
-              </div>
-            </div>
-
-            {/* Tabla editable de Anticipo por ejercicio fiscal */}
-            <div className="p-3.5 rounded-xl bg-canvas border border-line space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="font-semibold text-fg text-xs">
-                    Anticipo por ejercicio fiscal
-                  </p>
-                  <p className="text-[10px] text-fg-muted">
-                    Año + Monto + % amortización (default 10%) · Total anticipo:{' '}
-                    <strong className="text-ok-fg">{formatMXN(totalAnticipoDraft)}</strong>
-                    {Number(contratoForm.monto_contrato) > 0 && (
-                      <span>
-                        {' '}
-                        (
-                        {(
-                          (totalAnticipoDraft / Number(contratoForm.monto_contrato)) *
-                          100
-                        ).toFixed(1)}
-                        %)
-                      </span>
-                    )}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleAddEjercicioRow}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-brand text-accent text-[11px] font-semibold hover:bg-info-bg cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Agregar año</span>
-                </button>
-              </div>
-
-              <div className="overflow-x-auto border border-line rounded-lg bg-surface">
-                <table className="w-full text-left border-collapse text-[11px]">
-                  <thead>
-                    <tr className="bg-canvas text-[10px] uppercase text-fg-muted border-b border-line">
-                      <th className="py-1.5 px-2.5 w-24">Año</th>
-                      <th className="py-1.5 px-2.5">Monto MXN</th>
-                      <th className="py-1.5 px-2.5 w-28">% Amortización</th>
-                      <th className="py-1.5 px-2 w-10 text-right" />
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line">
-                    {anticiposDraft.map((row) => (
-                      <tr key={row.id}>
-                        <td className="py-1.5 px-2">
-                          <input
-                            type="number"
-                            min={2000}
-                            max={2100}
-                            value={row.anio}
-                            onChange={(e) =>
-                              setAnticiposDraft((prev) =>
-                                prev.map((r) =>
-                                  r.id === row.id ? { ...r, anio: e.target.value } : r
-                                )
-                              )
-                            }
-                            className="w-full px-2 py-1 rounded border border-line-strong bg-canvas"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2">
-                          <input
-                            type="number"
-                            min={0}
-                            step="0.01"
-                            value={row.monto}
-                            onChange={(e) =>
-                              setAnticiposDraft((prev) =>
-                                prev.map((r) =>
-                                  r.id === row.id ? { ...r, monto: e.target.value } : r
-                                )
-                              )
-                            }
-                            className="w-full px-2 py-1 rounded border border-line-strong bg-canvas text-right"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2">
-                          <input
-                            type="number"
-                            min={1}
-                            max={100}
-                            step="0.5"
-                            value={row.porcentaje_amortizacion}
-                            onChange={(e) =>
-                              setAnticiposDraft((prev) =>
-                                prev.map((r) =>
-                                  r.id === row.id
-                                    ? { ...r, porcentaje_amortizacion: e.target.value }
-                                    : r
-                                )
-                              )
-                            }
-                            className="w-full px-2 py-1 rounded border border-line-strong bg-canvas text-right"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2 text-right">
-                          {anticiposDraft.length > 1 && (
-                            <button
-                              type="button"
-                              aria-label={`Quitar año ${row.anio}`}
-                              onClick={() =>
-                                setAnticiposDraft((prev) =>
-                                  prev.filter((r) => r.id !== row.id)
-                                )
-                              }
-                              className="p-1 text-fg-muted hover:text-danger-fg cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {contratoError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 p-2.5 rounded-lg bg-danger-bg border border-danger-line text-danger-fg"
-              >
-                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{contratoError}</span>
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-line">
-              <button
-                type="button"
-                onClick={() => setShowContratoModal(false)}
-                className="px-3 py-1.5 rounded-lg border border-line-strong font-medium cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={savingContrato}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-60 text-white font-semibold cursor-pointer"
-              >
-                {savingContrato && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{savingContrato ? 'Guardando...' : 'Guardar contrato'}</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      <ContratoFormModal
+        open={showContratoModal}
+        selectedContrato={selectedContrato}
+        obraContratoFallback={selectedObra.contrato}
+        obraUbicacionFallback={selectedObra.ubicacion}
+        obraFechaInicioFallback={selectedObra.fechaInicio}
+        obraMontoFallback={selectedObraMontoContrato}
+        contratistas={contratistas}
+        onSaveContrato={saveContratoForSelectedObra}
+        onClose={() => setShowContratoModal(false)}
+        onSaved={async (okMsg) => {
+          setShowContratoModal(false);
+          setFeedbackMsg(okMsg);
+          await loadDocumentos();
+        }}
+      />
 
       {/* Modal Alta / Edición de Póliza de Fianza */}
-      {showPolizaModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => setShowPolizaModal(false)}
-        >
-          <form
-            onSubmit={handleSavePoliza}
-            onClick={(e) => e.stopPropagation()}
-            className="bg-surface border border-line rounded-xl max-w-lg w-full p-5 shadow-xl space-y-3.5 text-xs max-h-[92vh] overflow-y-auto"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Shield className="w-4 h-4 text-accent" />
-                <h3 className="text-sm font-semibold text-fg">
-                  {editingPolizaId ? 'Editar Póliza de Fianza' : 'Registrar Póliza de Fianza'}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowPolizaModal(false)}
-                aria-label="Cerrar"
-                className="text-fg-muted hover:text-fg cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <PolizaFormModal
+        open={showPolizaModal}
+        editingPoliza={editingPoliza}
+        presetTipo={polizaPresetTipo}
+        suggestedMonto={suggestedPolizaMonto}
+        defaultFechaEmision={selectedObra.fechaInicio}
+        defaultFechaVencimiento={selectedObra.fechaFinIso}
+        onSavePoliza={savePolizaForSelectedObra}
+        onClose={() => {
+          setShowPolizaModal(false);
+          setEditingPoliza(null);
+        }}
+        onSaved={async (okMsg) => {
+          setShowPolizaModal(false);
+          setEditingPoliza(null);
+          setFeedbackMsg(okMsg);
+          await loadDocumentos();
+        }}
+      />
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                  Tipo de póliza *
-                </label>
-                <select
-                  value={polizaForm.tipo}
-                  onChange={(e) =>
-                    setPolizaForm({
-                      ...polizaForm,
-                      tipo: e.target.value as TipoPolizaFianza,
-                    })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas cursor-pointer"
-                >
-                  <option value="ANTICIPO">ANTICIPO</option>
-                  <option value="CUMPLIMIENTO">CUMPLIMIENTO</option>
-                  <option value="VICIOS_OCULTOS">VICIOS_OCULTOS</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                  Estatus *
-                </label>
-                <select
-                  value={polizaForm.estatus}
-                  onChange={(e) =>
-                    setPolizaForm({
-                      ...polizaForm,
-                      estatus: e.target.value as 'VIGENTE' | 'POR_VENCER' | 'VENCIDA',
-                    })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas cursor-pointer"
-                >
-                  <option value="VIGENTE">VIGENTE</option>
-                  <option value="POR_VENCER">POR_VENCER</option>
-                  <option value="VENCIDA">VENCIDA</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                  Número de póliza *
-                </label>
-                <input
-                  type="text"
-                  value={polizaForm.numero_poliza}
-                  onChange={(e) => {
-                    setPolizaForm({ ...polizaForm, numero_poliza: e.target.value });
-                    setPolizaFieldErrors((p) => ({ ...p, numero_poliza: '' }));
-                  }}
-                  placeholder="Ej. FNZ-VO-2025-1102"
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas font-mono"
-                />
-                {polizaFieldErrors.numero_poliza && (
-                  <p className="text-[11px] text-danger-fg mt-1">
-                    {polizaFieldErrors.numero_poliza}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                  Monto asegurado MXN *
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  step="0.01"
-                  value={polizaForm.monto_asegurado}
-                  onChange={(e) => {
-                    setPolizaForm({ ...polizaForm, monto_asegurado: e.target.value });
-                    setPolizaFieldErrors((p) => ({ ...p, monto_asegurado: '' }));
-                  }}
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-                />
-                {polizaFieldErrors.monto_asegurado && (
-                  <p className="text-[11px] text-danger-fg mt-1">
-                    {polizaFieldErrors.monto_asegurado}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                Afianzadora *
-              </label>
-              <input
-                type="text"
-                value={polizaForm.afianzadora}
-                onChange={(e) => {
-                  setPolizaForm({ ...polizaForm, afianzadora: e.target.value });
-                  setPolizaFieldErrors((p) => ({ ...p, afianzadora: '' }));
-                }}
-                placeholder="Ej. Afianzadora Aserta, S.A. de C.V."
-                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-              />
-              {polizaFieldErrors.afianzadora && (
-                <p className="text-[11px] text-danger-fg mt-1">{polizaFieldErrors.afianzadora}</p>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                  Fecha de emisión *
-                </label>
-                <input
-                  type="date"
-                  value={polizaForm.fecha_emision}
-                  onChange={(e) => {
-                    setPolizaForm({ ...polizaForm, fecha_emision: e.target.value });
-                    setPolizaFieldErrors((p) => ({ ...p, fecha_emision: '', fecha_vencimiento: '' }));
-                  }}
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-                />
-                {polizaFieldErrors.fecha_emision && (
-                  <p className="text-[11px] text-danger-fg mt-1">
-                    {polizaFieldErrors.fecha_emision}
-                  </p>
-                )}
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                  Fecha de vencimiento *
-                </label>
-                <input
-                  type="date"
-                  value={polizaForm.fecha_vencimiento}
-                  onChange={(e) => {
-                    setPolizaForm({ ...polizaForm, fecha_vencimiento: e.target.value });
-                    setPolizaFieldErrors((p) => ({ ...p, fecha_vencimiento: '' }));
-                  }}
-                  className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-                />
-                {polizaFieldErrors.fecha_vencimiento && (
-                  <p className="text-[11px] text-danger-fg mt-1">
-                    {polizaFieldErrors.fecha_vencimiento}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <FileDropzone
-              files={polizaFiles}
-              onChange={setPolizaFiles}
-              maxFiles={1}
-              accept=".pdf"
-              helperText="Opcional: adjunta el archivo PDF de la póliza (máx. 25 MB)"
-            />
-
-            {polizaError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 p-2.5 rounded-lg bg-danger-bg border border-danger-line text-danger-fg"
-              >
-                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{polizaError}</span>
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-line">
-              <button
-                type="button"
-                onClick={() => setShowPolizaModal(false)}
-                className="px-3 py-1.5 rounded-lg border border-line-strong font-medium cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={savingPoliza}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-60 text-white font-semibold cursor-pointer"
-              >
-                {savingPoliza && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{savingPoliza ? 'Guardando...' : 'Guardar póliza'}</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-      {/* MODAL: Subir Documento Previo al Inicio de Obra */}
-      {showPrevioModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-          onClick={() => !uploadingPrevio && setShowPrevioModal(false)}
-        >
-          <form
-            onSubmit={(e) => void handleUploadDocumentoPrevio(e)}
-            onClick={(e) => e.stopPropagation()}
-            className="bg-surface border border-line rounded-xl max-w-lg w-full p-5 shadow-xl space-y-4 text-xs max-h-[92vh] overflow-y-auto"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Upload className="w-4 h-4 text-accent" />
-                <div>
-                  <h3 className="text-sm font-semibold text-fg">
-                    Subir documento previo al inicio de obra
-                  </h3>
-                  <p className="text-[11px] text-fg-muted">
-                    Adjunta un comprobante o documento referencial para el expediente de arranque.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={uploadingPrevio}
-                onClick={() => setShowPrevioModal(false)}
-                aria-label="Cerrar"
-                className="text-fg-muted hover:text-fg cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                Tipo de documento previo *
-              </label>
-              <select
-                value={previoTipoId}
-                disabled={uploadingPrevio}
-                onChange={(e) => {
-                  setPrevioTipoId(e.target.value);
-                  setPrevioFieldErrors((p) => ({ ...p, tipo: '' }));
-                }}
-                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas cursor-pointer"
-              >
-                <option value="">Selecciona un documento del checklist...</option>
-                {BLOQUES_DOC_PREVIO.map((bloque) => {
-                  const opts = checklistItems.filter(
-                    (i) => i.bloque.toUpperCase() === bloque.key
-                  );
-                  if (opts.length === 0) return null;
-                  return (
-                    <optgroup key={bloque.key} label={bloque.label}>
-                      {opts.map((opt) => (
-                        <option key={opt.id_tipo_doc} value={String(opt.id_tipo_doc)}>
-                          {opt.nombre} ({opt.clave})
-                        </option>
-                      ))}
-                    </optgroup>
-                  );
-                })}
-              </select>
-              {previoFieldErrors.tipo && (
-                <p className="text-[11px] text-danger-fg mt-1">{previoFieldErrors.tipo}</p>
-              )}
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                Archivo físico (PDF, JPG o PNG · máx. 25 MB) *
-              </label>
-              <FileDropzone
-                files={previoFiles}
-                onChange={(f) => {
-                  setPrevioFiles(f);
-                  setPrevioFieldErrors((p) => ({ ...p, archivo: '' }));
-                }}
-                maxFiles={1}
-                accept=".pdf,.jpg,.jpeg,.png"
-                disabled={uploadingPrevio}
-                helperText="Formatos permitidos: .pdf, .jpg, .jpeg, .png · Máx. 25 MB"
-              />
-              {previoFieldErrors.archivo && (
-                <p className="text-[11px] text-danger-fg mt-1">{previoFieldErrors.archivo}</p>
-              )}
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-medium text-fg-soft mb-1">
-                Observaciones (opcional)
-              </label>
-              <textarea
-                rows={2}
-                disabled={uploadingPrevio}
-                value={previoObservaciones}
-                onChange={(e) => setPrevioObservaciones(e.target.value)}
-                placeholder="Ej. Oficio de autorización de inversión folio 2025-SOP-014."
-                className="w-full px-3 py-2 rounded-lg border border-line-strong bg-canvas"
-              />
-            </div>
-
-            {previoSubmitError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 p-2.5 rounded-lg bg-danger-bg border border-danger-line text-danger-fg"
-              >
-                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{previoSubmitError}</span>
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-line">
-              <button
-                type="button"
-                disabled={uploadingPrevio}
-                onClick={() => setShowPrevioModal(false)}
-                className="px-3 py-1.5 rounded-lg border border-line-strong font-medium cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={uploadingPrevio}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-60 text-white font-semibold cursor-pointer"
-              >
-                {uploadingPrevio && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{uploadingPrevio ? 'Subiendo archivo...' : 'Subir documento'}</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {/* Modal Subir Documento Previo al Inicio de Obra */}
+      <DocumentoPrevioModal
+        open={showPrevioModal}
+        idObra={idObraNum}
+        initialTipoId={previoInitialTipoId}
+        bloques={BLOQUES_DOC_PREVIO}
+        checklistItems={checklistItems}
+        onClose={() => setShowPrevioModal(false)}
+        onUploaded={async () => {
+          setShowPrevioModal(false);
+          await Promise.all([loadDocumentosPrevios(), loadDocumentos()]);
+        }}
+      />
     </div>
   );
 };

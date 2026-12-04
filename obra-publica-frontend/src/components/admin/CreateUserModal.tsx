@@ -4,8 +4,8 @@ import {
   OPERATIONAL_SIGNER_ROLES,
   type UserRole,
 } from '../../types/obra.types';
-import { validarRFC } from '../../utils/businessRules';
-import { useToast } from '../common/ToastProvider';
+import { validarCorreo, validarRFC } from '../../utils/validators';
+import { useToast } from '../../hooks/useToast';
 import {
   adminService,
   type BackendRol,
@@ -93,8 +93,9 @@ const CreateUserModalForm: React.FC<{
       errs.nombre = 'El nombre completo es obligatorio.';
     }
 
-    if (!correoNorm || !correoNorm.includes('@')) {
-      errs.correo = 'Captura un correo electrónico válido.';
+    const correoCheck = validarCorreo(correoNorm);
+    if (!correoCheck.valido) {
+      errs.correo = correoCheck.error ?? 'Captura un correo electrónico válido.';
     } else {
       const emailDuplicated = existingEmails.some(
         (em) =>

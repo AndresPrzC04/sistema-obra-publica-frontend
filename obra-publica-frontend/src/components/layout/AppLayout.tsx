@@ -23,8 +23,8 @@ import {
   ArrowUpRight,
   RefreshCw,
 } from 'lucide-react';
-import { useAuth, type Appearance } from '../../context/AuthContext';
-import { useObra } from '../../context/ObraContext';
+import { useAuth, type Appearance } from '../../hooks/useAuth';
+import { useObra } from '../../hooks/useObra';
 import {
   OPERATIONAL_SIGNER_ROLES,
   type OperationalRole,

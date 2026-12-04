@@ -12,8 +12,10 @@ import {
   UserMinus,
 } from 'lucide-react';
 import { StatusBadge } from '../common/StatusBadge';
-import { useToast } from '../common/ToastProvider';
-import { useObra } from '../../context/ObraContext';
+import { useToast } from '../../hooks/useToast';
+import { useObra } from '../../hooks/useObra';
+import { getTodayLocalISO } from '../../utils/formatters';
+import { validarMontoPositivo, validarRangoFechas } from '../../utils/validators';
 import {
   adminService,
   type BackendObraAsignacion,
@@ -44,7 +46,7 @@ export const AdminVinculacionTab: React.FC = () => {
   >({});
   const [loadingData, setLoadingData] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
-  const [hoyISO] = useState(() => new Date().toISOString().slice(0, 10));
+  const [hoyISO] = useState(() => getTodayLocalISO());
 
   const [selectedObraId, setSelectedObraId] = useState<string>('');
   const [rolSlot, setRolSlot] = useState<OperationalRole>('RESIDENTE');
@@ -251,7 +253,7 @@ export const AdminVinculacionTab: React.FC = () => {
       return;
     }
 
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getTodayLocalISO();
     const obraSeleccionada = obras.find((o) => Number(o.idObra ?? o.id) === idObraNum);
     const nombreObraLabel = obraSeleccionada?.nombre ?? 'la obra seleccionada';
 
@@ -360,16 +362,23 @@ export const AdminVinculacionTab: React.FC = () => {
     if (!nombreObra.trim()) {
       errs.nombreObra = 'Captura el nombre de la obra.';
     }
-    if (!presupuestoTotal || Number.isNaN(monto) || monto <= 0) {
-      errs.presupuestoTotal = 'El presupuesto total debe ser mayor a $0 MXN.';
+    const montoCheck = validarMontoPositivo(presupuestoTotal, 'El presupuesto total');
+    if (!montoCheck.valido) {
+      errs.presupuestoTotal = montoCheck.error ?? 'El presupuesto total debe ser mayor a $0.00 MXN.';
     }
     if (!fechaInicio) {
       errs.fechaInicio = 'Selecciona la fecha de inicio.';
     }
     if (!fechaFin) {
       errs.fechaFin = 'Selecciona la fecha de término.';
-    } else if (fechaInicio && fechaFin < fechaInicio) {
-      errs.fechaFin = 'La fecha de fin no puede ser anterior a la fecha de inicio.';
+    } else if (fechaInicio) {
+      const rangoCheck = validarRangoFechas(fechaInicio, fechaFin, {
+        inicioLabel: 'fecha de inicio',
+        finLabel: 'fecha de fin',
+      });
+      if (!rangoCheck.valido) {
+        errs.fechaFin = rangoCheck.error ?? 'La fecha de fin no puede ser anterior a la fecha de inicio.';
+      }
     }
     setObraFieldErrors(errs);
     if (Object.keys(errs).length > 0) return;

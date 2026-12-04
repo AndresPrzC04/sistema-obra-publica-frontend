@@ -5,7 +5,7 @@ import {
   type BackendAuditoriaLog,
   type BackendUsuario,
 } from '../../services/admin.service';
-import { useObra } from '../../context/ObraContext';
+import { useObra } from '../../hooks/useObra';
 
 const PAGE_SIZE = 20; // RNF-REN-03: paginación en servidor con limit=20
 

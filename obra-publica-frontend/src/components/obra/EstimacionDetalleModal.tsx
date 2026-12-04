@@ -20,18 +20,12 @@ import {
 } from '../../services/estimaciones.service';
 import { obrasService } from '../../services/obras.service';
 import { exportarEstimacionExcel, triggerBlobDownload } from '../../utils/excelExport';
+import { formatMXN } from '../../utils/formatters';
 
 interface EstimacionDetalleModalProps {
   idEstimacion: number | null;
   onClose: () => void;
 }
-
-const formatMXN = (amount: number | string | null | undefined) =>
-  new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency: 'MXN',
-    maximumFractionDigits: 2,
-  }).format(Number(amount ?? 0));
 
 const EstimacionDetalleModalInner: React.FC<{
   idEstimacion: number;

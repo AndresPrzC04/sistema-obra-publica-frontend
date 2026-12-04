@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { AuthProvider, useAuth } from './context/AuthContext';
-import { ObraProvider, useObra } from './context/ObraContext';
+import { AuthProvider } from './context/AuthContext';
+import { ObraProvider } from './context/ObraContext';
 import { ToastProvider } from './components/common/ToastProvider';
+import { useAuth } from './hooks/useAuth';
+import { useObra } from './hooks/useObra';
 import { AppLayout } from './components/layout/AppLayout';
 import { LoginPage } from './pages/LoginPage';
 import { AdminPage } from './pages/AdminPage';

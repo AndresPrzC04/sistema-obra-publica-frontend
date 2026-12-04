@@ -1,23 +1,12 @@
-import React, { createContext, useCallback, useContext, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { CheckCircle2, ShieldAlert, AlertTriangle, Info, X } from 'lucide-react';
+import {
+  ToastContext,
+  type ToastItem,
+  type ToastType,
+} from '../../context/toastContextObject';
 
-export type ToastType = 'success' | 'error' | 'warning' | 'info';
-
-export interface ToastItem {
-  id: string;
-  type: ToastType;
-  operation: string;
-  message: string;
-}
-
-interface ToastContextValue {
-  notify: (toast: Omit<ToastItem, 'id'>) => void;
-  notifySuccess: (operation: string, message: string) => void;
-  notifyError: (operation: string, message: string) => void;
-  dismissToast: (id: string) => void;
-}
-
-const ToastContext = createContext<ToastContextValue | undefined>(undefined);
+export type { ToastItem, ToastType };
 
 const AUTO_DISMISS_MS = 6500;
 
@@ -112,11 +101,3 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     </ToastContext.Provider>
   );
 };
-
-export function useToast(): ToastContextValue {
-  const ctx = useContext(ToastContext);
-  if (!ctx) {
-    throw new Error('useToast debe utilizarse dentro de un ToastProvider');
-  }
-  return ctx;
-}

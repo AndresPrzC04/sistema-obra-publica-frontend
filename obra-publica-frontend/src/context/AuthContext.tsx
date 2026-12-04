@@ -1,6 +1,7 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import type { UserRole, UserSession } from '../types/obra.types';
 import { BUSINESS_CONSTANTS } from '../utils/businessRules';
+import { AuthContext, type Appearance } from './authContextObject';
 import {
   apiGet,
   apiPost,
@@ -9,6 +10,8 @@ import {
   onSessionExpired,
   setAccessToken,
 } from '../services/api';
+
+export type { Appearance };
 
 interface BackendRolPublic {
   id_rol_usuario: number;
@@ -54,7 +57,7 @@ const ROLE_AREA_FALLBACK: Record<UserRole, string> = {
 };
 
 const INACTIVITY_EXPIRED_MESSAGE =
-  'Tu sesión se cerró automáticamente tras 20 minutos de inactividad por seguridad (RNF-SEG-05).';
+  'Tu sesión se cerró automáticamente tras 20 minutos de inactividad por seguridad.';
 
 function normalizeUserRole(rawRole?: string | null): UserRole {
   const upper = (rawRole ?? '').trim().toUpperCase();
@@ -89,9 +92,6 @@ function buildUserSession(
   };
 }
 
-/** Apariencia y contraste son ejes independientes: 2 x 2 = 4 modos. */
-export type Appearance = 'claro' | 'oscuro';
-
 interface A11yPrefs {
   appearance: Appearance;
   highContrast: boolean;
@@ -121,24 +121,8 @@ function readInitialPrefs(): A11yPrefs {
   };
 }
 
-// Eventos que cuentan como actividad (RNF-SEG-05). Incluye táctil: en tablets
-// de campo no se disparan mousemove/keydown al desplazarse o tocar.
+// Eventos que cuentan como actividad. Incluye táctil para dispositivos de campo.
 const ACTIVITY_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'scroll', 'touchstart'] as const;
-
-interface AuthContextType {
-  user: UserSession | null;
-  isInitializing: boolean;
-  sessionExpired: boolean;
-  sessionExpiredMessage: string | null;
-  appearance: Appearance;
-  setAppearance: (appearance: Appearance) => void;
-  highContrast: boolean;
-  setHighContrast: (enabled: boolean) => void;
-  login: (correo: string, password: string) => Promise<UserRole>;
-  logout: (expired?: boolean, message?: string) => void;
-}
-
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserSession | null>(null);
@@ -290,10 +274,4 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       {children}
     </AuthContext.Provider>
   );
-};
-
-export const useAuth = () => {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error('useAuth debe usarse dentro de AuthProvider');
-  return ctx;
 };

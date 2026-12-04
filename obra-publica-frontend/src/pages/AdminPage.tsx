@@ -14,8 +14,8 @@ import {
   KeyRound,
   X,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { useObra } from '../context/ObraContext';
+import { useAuth } from '../hooks/useAuth';
+import { useObra } from '../hooks/useObra';
 import type { UserRole } from '../types/obra.types';
 import { AdminVinculacionTab } from '../components/admin/AdminVinculacionTab';
 import { AdminCatalogosTab } from '../components/admin/AdminCatalogosTab';
@@ -25,7 +25,7 @@ import {
   type AdminUserItem,
 } from '../components/admin/CreateUserModal';
 import { StatusBadge } from '../components/common/StatusBadge';
-import { useToast } from '../components/common/ToastProvider';
+import { useToast } from '../hooks/useToast';
 import {
   adminService,
   type BackendAuditoriaLog,

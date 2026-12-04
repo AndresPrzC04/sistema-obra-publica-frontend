@@ -8,7 +8,7 @@ import {
   Loader2,
   ShieldAlert,
 } from 'lucide-react';
-import { useObra } from '../context/ObraContext';
+import { useObra } from '../hooks/useObra';
 import { StatusBadge } from '../components/common/StatusBadge';
 import {
   obrasService,

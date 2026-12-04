@@ -9,8 +9,8 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { StatusBadge } from '../common/StatusBadge';
-import { useToast } from '../common/ToastProvider';
-import { useObra } from '../../context/ObraContext';
+import { useToast } from '../../hooks/useToast';
+import { useObra } from '../../hooks/useObra';
 import { validarRFC } from '../../utils/businessRules';
 import {
   adminService,

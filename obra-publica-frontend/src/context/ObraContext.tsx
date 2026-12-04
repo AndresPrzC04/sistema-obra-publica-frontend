@@ -1,7 +1,5 @@
 import React, {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useState,
@@ -16,29 +14,7 @@ import type {
   PolizaFianza,
   TipoPolizaFianza,
 } from '../types/obra.types';
-
-export interface CatalogoConcepto {
-  clave: string;
-  partidaId: string;
-  descripcion: string;
-  alcances: string[];
-  unidad: string;
-  cantidadPresupuestada: number;
-  cantidadAdicionalAutorizada: number;
-  cantidadEjecutada: number;
-  costoMateriales: number;
-  costoInstalacion: number;
-  costoDirecto: number;
-  indirectosPct: number;
-  indirectosMonto: number;
-  precioUnitario: number;
-  fecha_inicio_programada: string;
-  fecha_fin_programada: string;
-  tipo: 'ORDINARIO' | 'EXTRAORDINARIO';
-  autorizadoPorResidente?: boolean;
-  dictamenApuNombre?: string;
-}
-import { useAuth } from './AuthContext';
+import { useAuth } from '../hooks/useAuth';
 import {
   obrasService,
   type BackendContratista,
@@ -49,60 +25,30 @@ import {
   type ListObrasParams,
 } from '../services/obras.service';
 import { adminService, type BackendTipoPoliza } from '../services/admin.service';
+import {
+  RESOURCE_CATALOG,
+  type ResourceAllocation,
+  type ResourceCatalogItem,
+  type ResourceCategory,
+} from '../constants/resources';
+import {
+  ObraContext,
+  type CatalogoConcepto,
+  type NewObraInput,
+} from './obraContextObject';
+import {
+  formatDateLocal,
+  formatMontoCompacto,
+  getTodayLocalISO,
+} from '../utils/formatters';
 
-export type ResourceCategory = 'MAQUINARIA' | 'PERSONAL' | 'EQUIPO';
-
-export interface ResourceCatalogItem {
-  id: string;
-  categoria: ResourceCategory;
-  nombre: string;
-  unidad: string;
-  totalFlota: number;
-}
-
-export interface ResourceAllocation {
-  resourceId: string;
-  cantidad: number;
-}
-
-export interface NewObraInput {
-  nombre_obra: string;
-  presupuesto_total: number;
-  fecha_inicio: string; // YYYY-MM-DD
-  fecha_fin: string;    // YYYY-MM-DD
-  lugar_obra?: string;
-  ubicacion?: string;
-}
-
-export const RESOURCE_CATALOG: ResourceCatalogItem[] = [
-  // Maquinaria pesada (exclusiva por obra)
-  { id: 'maq-retro', categoria: 'MAQUINARIA', nombre: 'Retroexcavadora', unidad: 'unid.', totalFlota: 4 },
-  { id: 'maq-excavadora', categoria: 'MAQUINARIA', nombre: 'Excavadora', unidad: 'unid.', totalFlota: 3 },
-  { id: 'maq-motoniveladora', categoria: 'MAQUINARIA', nombre: 'Motoniveladora', unidad: 'unid.', totalFlota: 2 },
-  { id: 'maq-bulldozer', categoria: 'MAQUINARIA', nombre: 'Bulldozer', unidad: 'unid.', totalFlota: 3 },
-  { id: 'maq-grua', categoria: 'MAQUINARIA', nombre: 'Grúa hidráulica', unidad: 'unid.', totalFlota: 3 },
-  { id: 'maq-bomba', categoria: 'MAQUINARIA', nombre: 'Bomba de concreto', unidad: 'unid.', totalFlota: 2 },
-  { id: 'maq-comp', categoria: 'MAQUINARIA', nombre: 'Compactador vibratorio', unidad: 'unid.', totalFlota: 4 },
-  { id: 'maq-volteo', categoria: 'MAQUINARIA', nombre: 'Camión de volteo (14 m³)', unidad: 'unid.', totalFlota: 8 },
-
-  // Personal involucrado por especialidad
-  { id: 'per-albanil', categoria: 'PERSONAL', nombre: 'Oficiales albañiles', unidad: 'trab.', totalFlota: 45 },
-  { id: 'per-peon', categoria: 'PERSONAL', nombre: 'Peones / Ayudantes generales', unidad: 'trab.', totalFlota: 60 },
-  { id: 'per-fierrero', categoria: 'PERSONAL', nombre: 'Fierreros y armadores', unidad: 'trab.', totalFlota: 30 },
-  { id: 'per-carpintero', categoria: 'PERSONAL', nombre: 'Carpinteros y encofradores', unidad: 'trab.', totalFlota: 25 },
-  { id: 'per-electricista', categoria: 'PERSONAL', nombre: 'Electricistas y plomeros', unidad: 'trab.', totalFlota: 15 },
-  { id: 'per-operador', categoria: 'PERSONAL', nombre: 'Operadores de maquinaria', unidad: 'trab.', totalFlota: 12 },
-  { id: 'per-topo', categoria: 'PERSONAL', nombre: 'Topógrafos y técnicos', unidad: 'trab.', totalFlota: 8 },
-
-  // Equipo menor y medición
-  { id: 'eq-revolvedora', categoria: 'EQUIPO', nombre: 'Revolvedora de concreto', unidad: 'eq.', totalFlota: 6 },
-  { id: 'eq-vibrador', categoria: 'EQUIPO', nombre: 'Vibrador de inmersión', unidad: 'eq.', totalFlota: 8 },
-  { id: 'eq-estacion', categoria: 'EQUIPO', nombre: 'Estación total / Nivel óptico', unidad: 'eq.', totalFlota: 4 },
-  { id: 'eq-soldar', categoria: 'EQUIPO', nombre: 'Planta de soldar', unidad: 'eq.', totalFlota: 5 },
-  { id: 'eq-cortadora', categoria: 'EQUIPO', nombre: 'Cortadora de concreto / acero', unidad: 'eq.', totalFlota: 5 },
-  { id: 'eq-taladro', categoria: 'EQUIPO', nombre: 'Taladros', unidad: 'eq.', totalFlota: 10 },
-  { id: 'eq-soldadora', categoria: 'EQUIPO', nombre: 'Soldadora', unidad: 'eq.', totalFlota: 6 },
-];
+export type {
+  CatalogoConcepto,
+  NewObraInput,
+  ResourceAllocation,
+  ResourceCatalogItem,
+  ResourceCategory,
+};
 
 const EMPTY_OBRA_PLACEHOLDER: ObraPortfolioItem = {
   id: '',
@@ -136,28 +82,6 @@ function normalizeObraStatus(raw?: string | null): ObraStatus {
     return upper as ObraStatus;
   }
   return 'EN_CONFIGURACION';
-}
-
-function formatShortDate(iso: string): string {
-  const months = [
-    'ene', 'feb', 'mar', 'abr', 'may', 'jun',
-    'jul', 'ago', 'sep', 'oct', 'nov', 'dic',
-  ];
-  const parts = iso.split('-');
-  if (parts.length !== 3) return iso;
-  const monthIdx = Math.max(0, Math.min(11, Number(parts[1]) - 1));
-  return `${parts[2]} ${months[monthIdx]} ${parts[0]}`;
-}
-
-function formatMontoLabel(monto: number): string {
-  if (monto >= 1_000_000) {
-    return `$${(monto / 1_000_000).toFixed(1)} M`;
-  }
-  return new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency: 'MXN',
-    maximumFractionDigits: 0,
-  }).format(monto);
 }
 
 function mapBackendContratista(c: BackendContratista): ContratistaRecord {
@@ -195,9 +119,9 @@ function mapBackendObra(
     avanceFinanciero: 0,
     fechaInicio: obra.fecha_inicio,
     fechaFinIso: obra.fecha_fin,
-    fechaTermino: formatShortDate(obra.fecha_fin),
+    fechaTermino: formatDateLocal(obra.fecha_fin),
     presupuestoTotal: contrato?.monto_contrato ?? presupuesto,
-    montoLabel: formatMontoLabel(contrato?.monto_contrato ?? presupuesto),
+    montoLabel: formatMontoCompacto(contrato?.monto_contrato ?? presupuesto),
     asignados: ['RESIDENTE', 'SUPERVISOR', 'SUPERINTENDENTE'],
   };
 }
@@ -250,7 +174,7 @@ function resolveTipoPolizaFromId(
 }
 
 function resolvePolizaStatus(fechaVencimiento: string): PolizaFianza['estatus'] {
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getTodayLocalISO();
   if (fechaVencimiento < todayIso) return 'VENCIDA';
   const diffMs = new Date(fechaVencimiento).getTime() - new Date(todayIso).getTime();
   const diffDays = diffMs / (1000 * 60 * 60 * 24);
@@ -278,59 +202,6 @@ function mapBackendPoliza(
     archivoNombre: p.archivo_poliza || undefined,
   };
 }
-
-interface ObraContextValue {
-  obras: ObraPortfolioItem[];
-  loadingObras: boolean;
-  obrasError: string | null;
-  hasSelectedObra: boolean;
-  selectedObra: ObraPortfolioItem;
-  selectedObraMontoContrato: number;
-  selectedConceptos: CatalogoConcepto[];
-  contratistas: ContratistaRecord[];
-  selectedContrato: ContratoObra | null;
-  selectedPolizas: PolizaFianza[];
-  pendingBitacoraByRole: Record<OperationalRole, number>;
-  refreshObras: (params?: ListObrasParams) => Promise<ObraPortfolioItem[]>;
-  selectObraById: (obraId: string) => void;
-  addObra: (input: NewObraInput) => Promise<ObraPortfolioItem>;
-  updateObra: (
-    obraId: string,
-    input: Partial<NewObraInput>
-  ) => Promise<ObraPortfolioItem>;
-  updateObraStatus: (
-    obraId: string,
-    estado: ObraPortfolioItem['estado'],
-    vacanteRol?: string
-  ) => void;
-  updateObraAvance: (
-    obraId: string,
-    updates: Partial<
-      Pick<ObraPortfolioItem, 'avanceFisico' | 'avanceProgramado' | 'avanceFinanciero'>
-    >
-  ) => void;
-  getAvailableForObra: (obraId: string, resourceId: string) => number;
-  setObraAllocations: (obraId: string, allocations: ResourceAllocation[]) => void;
-  addConceptoToSelectedObra: (concepto: CatalogoConcepto) => void;
-  updateConceptoInSelectedObra: (originalClave: string, concepto: CatalogoConcepto) => void;
-  importConceptosToSelectedObra: (nuevos: CatalogoConcepto[]) => { added: number; updated: number };
-  autorizarAdicionalConcepto: (clave: string, delta: number) => void;
-  addContratista: (
-    input: Omit<ContratistaRecord, 'id' | 'activo'>
-  ) => Promise<ContratistaRecord>;
-  toggleContratistaActivo: (id: string) => Promise<void>;
-  saveContratoForSelectedObra: (
-    input: Omit<ContratoObra, 'id' | 'obraId'>,
-    lugarObra?: string
-  ) => Promise<ContratoObra>;
-  savePolizaForSelectedObra: (
-    input: Omit<PolizaFianza, 'id' | 'obraId' | 'contratoId'> & { id?: string }
-  ) => Promise<PolizaFianza>;
-  deletePolizaForSelectedObra: (polizaId: string) => void;
-  setPendingBitacoraByRole: (counts: Record<OperationalRole, number>) => void;
-}
-
-const ObraContext = createContext<ObraContextValue | undefined>(undefined);
 
 export const ObraProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
@@ -523,7 +394,7 @@ export const ObraProvider: React.FC<{ children: React.ReactNode }> = ({
                   contrato: mappedContrato.numero_contrato,
                   contratista: contratistaObj?.razon_social ?? o.contratista,
                   presupuestoTotal: mappedContrato.monto_contrato,
-                  montoLabel: formatMontoLabel(mappedContrato.monto_contrato),
+                  montoLabel: formatMontoCompacto(mappedContrato.monto_contrato),
                 }
               : o
           )
@@ -869,7 +740,7 @@ export const ObraProvider: React.FC<{ children: React.ReactNode }> = ({
                 contratista: contratista?.razon_social ?? o.contratista,
                 ubicacion: lugarObra?.trim() ? lugarObra.trim() : o.ubicacion,
                 presupuestoTotal: saved.monto_contrato,
-                montoLabel: formatMontoLabel(saved.monto_contrato),
+                montoLabel: formatMontoCompacto(saved.monto_contrato),
               }
             : o
         )
@@ -996,11 +867,3 @@ export const ObraProvider: React.FC<{ children: React.ReactNode }> = ({
     </ObraContext.Provider>
   );
 };
-
-export function useObra(): ObraContextValue {
-  const ctx = useContext(ObraContext);
-  if (!ctx) {
-    throw new Error('useObra debe utilizarse dentro de un ObraProvider');
-  }
-  return ctx;
-}

@@ -13,12 +13,13 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { useObra } from '../context/ObraContext';
+import { useAuth } from '../hooks/useAuth';
+import { useObra } from '../hooks/useObra';
 import { StatusBadge } from '../components/common/StatusBadge';
-import { useToast } from '../components/common/ToastProvider';
+import { useToast } from '../hooks/useToast';
 import { obrasService, type BackendObra } from '../services/obras.service';
 import type { ObraPortfolioItem, ObraStatus } from '../types/obra.types';
+import { formatDateLocal, formatMontoCompacto } from '../utils/formatters';
 
 export type { ObraPortfolioItem };
 
@@ -34,28 +35,6 @@ const VALID_OBRA_STATUSES: readonly ObraStatus[] = [
   'SUSPENDIDA',
   'FINIQUITADA',
 ];
-
-function formatShortDate(iso: string): string {
-  const months = [
-    'ene', 'feb', 'mar', 'abr', 'may', 'jun',
-    'jul', 'ago', 'sep', 'oct', 'nov', 'dic',
-  ];
-  const parts = iso.split('-');
-  if (parts.length !== 3) return iso;
-  const monthIdx = Math.max(0, Math.min(11, Number(parts[1]) - 1));
-  return `${parts[2]} ${months[monthIdx]} ${parts[0]}`;
-}
-
-function formatMontoLabel(monto: number): string {
-  if (monto >= 1_000_000) {
-    return `$${(monto / 1_000_000).toFixed(1)} M`;
-  }
-  return new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency: 'MXN',
-    maximumFractionDigits: 0,
-  }).format(monto);
-}
 
 function mapBackendObraCard(
   raw: BackendObra,
@@ -82,9 +61,9 @@ function mapBackendObraCard(
     avanceFinanciero: existing?.avanceFinanciero ?? 0,
     fechaInicio: raw.fecha_inicio,
     fechaFinIso: raw.fecha_fin,
-    fechaTermino: formatShortDate(raw.fecha_fin),
+    fechaTermino: formatDateLocal(raw.fecha_fin),
     presupuestoTotal: existing?.presupuestoTotal ?? presupuesto,
-    montoLabel: formatMontoLabel(existing?.presupuestoTotal ?? presupuesto),
+    montoLabel: formatMontoCompacto(existing?.presupuestoTotal ?? presupuesto),
     asignados: existing?.asignados ?? [],
   };
 }

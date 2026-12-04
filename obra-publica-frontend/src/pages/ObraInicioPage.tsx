@@ -15,9 +15,10 @@ import {
   Bell,
   Eye,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { useObra } from '../context/ObraContext';
+import { useAuth } from '../hooks/useAuth';
+import { useObra } from '../hooks/useObra';
 import { validarControlPresupuestal } from '../utils/businessRules';
+import { formatMXN, formatPercent } from '../utils/formatters';
 import { StatusBadge } from '../components/common/StatusBadge';
 import {
   obrasService,
@@ -31,12 +32,8 @@ interface ObraInicioPageProps {
   onNavigateSection: (section: string) => void;
 }
 
-const formatMXN = (amount: number) =>
-  new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency: 'MXN',
-    maximumFractionDigits: 0,
-  }).format(amount);
+const formatMXNWhole = (amount: number) =>
+  formatMXN(amount, { maximumFractionDigits: 0 });
 
 function mapAlertDestination(tipo: string): string {
   const upper = tipo.toUpperCase();
@@ -307,7 +304,7 @@ export const ObraInicioPage: React.FC<ObraInicioPageProps> = ({ onNavigateSectio
                 Contrato: {selectedContrato?.numero_contrato ?? selectedObra.contrato}
               </span>
               <span>
-                Monto: <strong>{formatMXN(selectedObraMontoContrato)} MXN</strong>
+                Monto: <strong>{formatMXNWhole(selectedObraMontoContrato)} MXN</strong>
               </span>
             </div>
           )}
@@ -729,7 +726,7 @@ export const ObraInicioPage: React.FC<ObraInicioPageProps> = ({ onNavigateSectio
                         {item.nombre_obra}
                       </p>
                       <p className="text-[10px] text-fg-muted">
-                        Contrato: {formatMXN(Number(item.monto_contrato))} · {item.fecha_inicio} →{' '}
+                        Contrato: {formatMXNWhole(Number(item.monto_contrato))} · {item.fecha_inicio} →{' '}
                         {item.fecha_fin}
                       </p>
                     </td>
@@ -739,16 +736,16 @@ export const ObraInicioPage: React.FC<ObraInicioPageProps> = ({ onNavigateSectio
                       </span>
                     </td>
                     <td className="py-3 px-3 text-right font-mono">
-                      {Number(item.avance_fisico_programado_pct).toFixed(1)}%
+                      {formatPercent(item.avance_fisico_programado_pct, 1)}
                     </td>
                     <td className="py-3 px-3 text-right font-mono font-semibold text-accent">
-                      {Number(item.avance_fisico_real_pct).toFixed(1)}%
+                      {formatPercent(item.avance_fisico_real_pct, 1)}
                     </td>
                     <td className="py-3 px-3 text-right font-mono">
-                      {Number(item.avance_financiero_autorizado_pct).toFixed(1)}%
+                      {formatPercent(item.avance_financiero_autorizado_pct, 1)}
                     </td>
                     <td className="py-3 px-3 text-right font-mono font-semibold text-ok-fg">
-                      {Number(item.avance_financiero_pagado_pct).toFixed(1)}%
+                      {formatPercent(item.avance_financiero_pagado_pct, 1)}
                     </td>
                     <td className="py-3 px-4 text-right">
                       <span

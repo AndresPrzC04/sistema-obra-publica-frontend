@@ -6,21 +6,15 @@ import {
   AlertTriangle,
   Lock,
 } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
-import { useObra } from '../../context/ObraContext';
+import { useAuth } from '../../hooks/useAuth';
+import { useObra } from '../../hooks/useObra';
 import { SatFirmaModal, type SatFirmaPayload } from '../common/SatFirmaModal';
-import { useToast } from '../common/ToastProvider';
+import { useToast } from '../../hooks/useToast';
 import {
   obrasService,
   type BackendActaFiniquitoResumen,
 } from '../../services/obras.service';
-
-const formatMXN = (amount: number | string | null | undefined) =>
-  new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency: 'MXN',
-    maximumFractionDigits: 2,
-  }).format(Number(amount ?? 0));
+import { formatMXN } from '../../utils/formatters';
 
 export const CierreObraPanel: React.FC = () => {
   const { user } = useAuth();

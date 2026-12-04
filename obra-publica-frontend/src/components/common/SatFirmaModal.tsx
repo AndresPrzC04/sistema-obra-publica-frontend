@@ -9,7 +9,8 @@ import {
   Loader2,
   ShieldAlert,
 } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth } from '../../hooks/useAuth';
+import { isValidEmail } from '../../utils/validators';
 import { ApiError } from '../../services/api';
 import { OPERATIONAL_SIGNER_ROLES } from '../../types/obra.types';
 
@@ -80,7 +81,7 @@ const SatFirmaModalInner: React.FC<Omit<SatFirmaModalProps, 'open'>> = ({
       return;
     }
 
-    if (!correoNorm || !correoNorm.includes('@')) {
+    if (!isValidEmail(correoNorm)) {
       setError('Captura un correo electrónico de confirmación válido.');
       return;
     }

@@ -16,17 +16,19 @@ import {
   RefreshCw,
   FolderOpen,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { useObra } from '../context/ObraContext';
+import { useAuth } from '../hooks/useAuth';
+import { useObra } from '../hooks/useObra';
 import { validarArchivoExcel } from '../utils/businessRules';
 import {
   downloadCatalogoTemplateCsv,
   importarCatalogoMaestroExcel,
   importarConceptosObraExcel,
 } from '../utils/excelImport';
+import { triggerBlobDownload } from '../utils/excelExport';
+import { formatMXN } from '../utils/formatters';
 import { FileDropzone } from '../components/common/FileDropzone';
 import { SatFirmaModal, type SatFirmaPayload } from '../components/common/SatFirmaModal';
-import { useToast } from '../components/common/ToastProvider';
+import { useToast } from '../hooks/useToast';
 import {
   obrasService,
   type BackendConceptoMaestro,
@@ -39,28 +41,10 @@ import {
   type BackendUnidadMedida,
 } from '../services/admin.service';
 
-const formatMXN = (amount: number) =>
-  new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency: 'MXN',
-    maximumFractionDigits: 2,
-  }).format(amount);
-
 function blockNegativeKey(e: React.KeyboardEvent<HTMLInputElement>) {
   if (e.key === '-' || e.key === '+' || e.key === 'e' || e.key === 'E') {
     e.preventDefault();
   }
-}
-
-function triggerBlobDownload(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
 }
 
 function getFileDisplayName(ruta?: string | null, fallback = 'dictamen_apu.pdf'): string {

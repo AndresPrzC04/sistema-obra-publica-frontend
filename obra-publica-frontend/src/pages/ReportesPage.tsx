@@ -9,14 +9,16 @@ import {
   ShieldAlert,
   RefreshCw,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { useObra } from '../context/ObraContext';
-import { useToast } from '../components/common/ToastProvider';
+import { useAuth } from '../hooks/useAuth';
+import { useObra } from '../hooks/useObra';
+import { useToast } from '../hooks/useToast';
 import {
   obrasService,
   type BackendDashboardObraItem,
   type BackendReporteFinanciero,
 } from '../services/obras.service';
+import { triggerBlobDownload } from '../utils/excelExport';
+import { formatMXN, formatPercent } from '../utils/formatters';
 
 interface ExportAuditEntry {
   id: string;
@@ -25,24 +27,6 @@ interface ExportAuditEntry {
   fileName: string;
   actor: string;
   obraLabel: string;
-}
-
-const formatMXN = (n: number) =>
-  new Intl.NumberFormat('es-MX', {
-    style: 'currency',
-    currency: 'MXN',
-    maximumFractionDigits: 2,
-  }).format(n);
-
-function triggerBlobDownload(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
 }
 
 export const ReportesPage: React.FC = () => {
@@ -341,12 +325,12 @@ export const ReportesPage: React.FC = () => {
                 <TrendingUp className="w-4 h-4 text-accent" />
               </div>
               <p className="text-xl font-bold text-accent mt-1">
-                Físico: {Number(reporte.avance_fisico_real_pct).toFixed(2)}%
+                Físico: {formatPercent(reporte.avance_fisico_real_pct, 2)}
               </p>
               <p className="text-[10px] text-fg-muted mt-0.5">
                 Financiero real:{' '}
                 <strong className="text-ok-fg">
-                  {Number(reporte.avance_financiero_real_pct).toFixed(2)}%
+                  {formatPercent(reporte.avance_financiero_real_pct, 2)}
                 </strong>
               </p>
             </div>
@@ -442,16 +426,16 @@ export const ReportesPage: React.FC = () => {
                       </span>
                     </td>
                     <td className="py-3 px-3 text-right font-mono">
-                      {Number(row.avance_fisico_programado_pct).toFixed(1)}%
+                      {formatPercent(row.avance_fisico_programado_pct, 1)}
                     </td>
                     <td className="py-3 px-3 text-right font-mono font-semibold text-accent">
-                      {Number(row.avance_fisico_real_pct).toFixed(1)}%
+                      {formatPercent(row.avance_fisico_real_pct, 1)}
                     </td>
                     <td className="py-3 px-3 text-right font-mono">
-                      {Number(row.avance_financiero_autorizado_pct).toFixed(1)}%
+                      {formatPercent(row.avance_financiero_autorizado_pct, 1)}
                     </td>
                     <td className="py-3 px-3 text-right font-mono font-semibold text-ok-fg">
-                      {Number(row.avance_financiero_pagado_pct).toFixed(1)}%
+                      {formatPercent(row.avance_financiero_pagado_pct, 1)}
                     </td>
                     <td className="py-3 px-4 text-right font-semibold">
                       {formatMXN(Number(row.monto_contrato))}

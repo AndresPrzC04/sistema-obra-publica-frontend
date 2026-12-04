@@ -1,4 +1,7 @@
 import type { ObraStatus, UserRole, UserSession } from '../types/obra.types';
+import { validarRFC, type ValidationResult } from './validators';
+
+export { validarRFC, type ValidationResult };
 
 export const BUSINESS_CONSTANTS = {
   SESSION_TIMEOUT_MS: 20 * 60 * 1000, // 20 minutos de inactividad
@@ -14,31 +17,6 @@ export const BUSINESS_CONSTANTS = {
   ALERTA_PREVENTIVA_DIA_INICIO: 10,
   AUTOSAVE_INTERVAL_MS: 30 * 1000,
 };
-
-export interface ValidationResult {
-  valido: boolean;
-  error?: string;
-}
-
-export function validarRFC(rfc: string): ValidationResult {
-  const clean = rfc.trim().toUpperCase();
-  if (clean.length < 12 || clean.length > 13) {
-    return {
-      valido: false,
-      error: 'El RFC debe tener exactamente 12 caracteres (Persona Moral) o 13 caracteres (Persona Física).',
-    };
-  }
-
-  const rfcRegex = /^([A-ZÑ&]{3,4})(\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[A-Z0-9]{3}$/;
-  if (!rfcRegex.test(clean)) {
-    return {
-      valido: false,
-      error: 'Formato de RFC inválido (ej. TORM850412AB3 o CNO9804128A3). Requerido por el servicio de firma tipo SAT.',
-    };
-  }
-
-  return { valido: true };
-}
 
 export function validarArchivoExcel(file: File): ValidationResult {
   const fileName = file.name.toLowerCase();
@@ -153,7 +131,7 @@ export function validarControlPresupuestal(
   return avanceFinancieroProyectado <= avanceFisicoReal;
 }
 
-// Progresividad / No retroceso del avance físico (RN-SUP-03.6 y RN-DIR-01.7)
+// Progresividad / No retroceso del avance físico
 export function validarAvanceFisico(
   nuevoPorcentaje: number,
   avanceAnterior: number
@@ -161,20 +139,20 @@ export function validarAvanceFisico(
   if (Number.isNaN(nuevoPorcentaje) || nuevoPorcentaje < 0 || nuevoPorcentaje > 100) {
     return {
       valido: false,
-      error: 'El porcentaje de avance físico debe ser un número entre 0.00% y 100.00% (RN-SUP-03.6).',
+      error: 'El porcentaje de avance físico debe ser un número entre 0.00% y 100.00%.',
     };
   }
 
   if (nuevoPorcentaje < avanceAnterior) {
     return {
       valido: false,
-      error: `Inconsistencia de avance físico: el avance (${nuevoPorcentaje}%) no puede ser menor al registrado previamente (${avanceAnterior}%) (RN-DIR-03.6).`,
+      error: `Inconsistencia de avance físico: el avance (${nuevoPorcentaje}%) no puede ser menor al registrado previamente (${avanceAnterior}%).`,
     };
   }
   return { valido: true };
 }
 
-// Validación de cantidad aprobada y observacion obligatoria ante recorte (RN-SUP-01.1 y RN-SUP-01.2)
+// Validación de cantidad aprobada y observación obligatoria ante recorte
 export function validarCantidadAprobada(
   cantidadAprobada: number,
   cantidadEjecutada: number,
@@ -183,28 +161,28 @@ export function validarCantidadAprobada(
   if (cantidadAprobada < 0) {
     return {
       valido: false,
-      error: 'La cantidad aprobada no puede ser negativa (RN-SUP-01.1).',
+      error: 'La cantidad aprobada no puede ser negativa.',
     };
   }
 
   if (cantidadAprobada > cantidadEjecutada) {
     return {
       valido: false,
-      error: 'La cantidad aprobada no puede exceder la cantidad ejecutada (RN-SUP-01.1).',
+      error: 'La cantidad aprobada no puede exceder la cantidad ejecutada.',
     };
   }
 
   if (cantidadAprobada < cantidadEjecutada && (!observaciones || !observaciones.trim())) {
     return {
       valido: false,
-      error: 'Debe capturar observaciones técnicas obligatorias al aprobar un volumen menor al ejecutado (RN-SUP-01.2).',
+      error: 'Debe capturar observaciones técnicas obligatorias al aprobar un volumen menor al ejecutado.',
     };
   }
 
   return { valido: true };
 }
 
-// Prohibición de auto-suspensión (RN-ADM-01.6)
+// Prohibición de auto-suspensión
 export function puedeCambiarEstatusUsuario(
   adminActual: UserSession,
   usuarioObjetivoId: number
@@ -221,14 +199,14 @@ export function puedeOperarEnObra(
   if (rol === 'DIRECTIVO') {
     return {
       valido: false,
-      error: 'El rol Directivo opera en modo de consulta (solo lectura) (RN-DIR-03.1).',
+      error: 'El rol Directivo opera en modo de consulta (solo lectura).',
     };
   }
 
   if (estadoObra === 'FINIQUITADA') {
     return {
       valido: false,
-      error: 'La obra se encuentra finiquitada, la bitácora y operaciones están congeladas (RN-DIR-03.1).',
+      error: 'La obra se encuentra finiquitada; la bitácora y operaciones están cerradas.',
     };
   }
 
@@ -237,7 +215,7 @@ export function puedeOperarEnObra(
       return {
         valido: false,
         error:
-        'Operación bloqueada: la obra está en configuración o tiene vacante operativa pendiente (RN-ADM-04.3 / RN-ADM-03.4).',
+          'Operación bloqueada: la obra está en configuración o tiene una vacante operativa pendiente.',
       };
     }
   }
@@ -245,7 +223,7 @@ export function puedeOperarEnObra(
   if (estadoObra === 'SUSPENDIDA' && accion === 'generadores') {
     return {
       valido: false,
-      error: 'Registro de generadores bloqueado mientras la obra permanezca suspendida (RN-RES-02.2).',
+      error: 'El registro de generadores está bloqueado mientras la obra permanezca suspendida.',
     };
   }
 

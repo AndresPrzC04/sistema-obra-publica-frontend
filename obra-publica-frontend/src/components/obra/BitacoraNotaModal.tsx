@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { BookOpen, X, ShieldAlert, Loader2, Camera } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth } from '../../hooks/useAuth';
 import { FileDropzone } from '../common/FileDropzone';
-import { useToast } from '../common/ToastProvider';
+import { useToast } from '../../hooks/useToast';
 import {
   bitacoraService,
   type BackendBitacoraNota,
